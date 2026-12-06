@@ -1,0 +1,1 @@
+{"$schema":"https://openapi.vercel.sh/vercel.json","buildCommand":"npm run build --prefix client","framework":"vite","outputDirectory":"client/dist","rewrites":[{"destination":"/api/:path*","source":"/api/:path*"}]}
