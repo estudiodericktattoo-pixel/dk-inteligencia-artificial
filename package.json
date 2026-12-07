@@ -1,1 +1,15 @@
-{"dependencies":{"react":"^18.3.1","react-dom":"^18.3.1"},"devDependencies":{"@vitejs/plugin-react":"^4.3.4","vite":"^5.4.11"},"name":"dk-client","private":true,"scripts":{"build":"vite build","dev":"vite --port 5173","preview":"vite preview"},"version":"1.0.0"}
+{
+  "description": "DK — plataforma SaaS de gestão, atendimento e IA para tatuadores (reconstrução do protótipo atual, v3 — protótipo v33)",
+  "devDependencies": {
+    "concurrently": "^9.0.0"
+  },
+  "name": "dk-inteligencia-artificial",
+  "private": true,
+  "scripts": {
+    "build": "npm run build --prefix client",
+    "dev": "concurrently \"npm run dev --prefix server\" \"npm run dev --prefix client\"",
+    "install:all": "npm install && npm install --prefix server && npm install --prefix client",
+    "start": "npm start --prefix server"
+  },
+  "version": "3.0.0"
+}

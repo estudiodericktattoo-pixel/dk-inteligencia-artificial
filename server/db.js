@@ -1,29 +1,47 @@
-// Banco de dados — DK (só "DK", não "DK Ink")
+// Banco de dados — DK (só "DK", não "DK Ink") — pacote v3 (protótipo v33)
 // SQLite NATIVO do Node 22+ (node:sqlite) — sem dependência nativa para compilar.
 // Em produção na Vercel o disco é efêmero: o SQLite local NÃO sobrevive.
 // Para vender de verdade, migrar para Postgres (Vercel Postgres, Neon ou
 // Supabase) — ver docs/LIMITES.md.
 // As tabelas espelham o modelo do protótipo atual (ações listadas em
-// docs/FEATURES.md). Workshop e área do dono foram REMOVIDOS do protótipo
-// e não existem aqui: não há tabela workshop_leads nem rotas de dono.
+// docs/FEATURES.md).
+//
+// MULTI-LOJISTA (v3): a tabela users tem dois papéis:
+//   - 'dono': a conta principal da DK (Derick). Só ela vê a Área do dono.
+//   - 'lojista': cada lojista que comprou. O acesso só é criado pelo dono
+//     depois da compra/mensalidade confirmada (purchase_confirmed).
+// Cada lojista tem perfil próprio (loja, responsável, plano, preço do plano,
+// robôs liberados) e vê SÓ os dados com owner_id = o id dele (ou os dados
+// de demonstração, com owner_id NULL — ver "Dados de demonstração" abaixo).
+// O servidor bloqueia: lojista não recebe dado do dono nem de outro lojista.
+// NÃO EXISTEM nesta versão: modo de apresentação para eventos nem o módulo
+// o módulo de sugestões automáticas do bot (removido do protótipo v33).
 const { DatabaseSync } = require('node:sqlite');
 const path = require('path');
 
 const db = new DatabaseSync(path.join(__dirname, 'dados.db'));
 db.exec('PRAGMA journal_mode = WAL');
 
-// Remoção definitiva do Workshop (o protótipo removeu a tabela na migração 0020).
-db.exec('DROP TABLE IF EXISTS workshop_leads');
+// Remoção definitiva: tabelas que não existem mais no protótipo v33.
+db.exec('DROP TABLE IF EXISTS bot_learnings');
+db.exec('DROP TABLE IF EXISTS bot_learning_config');
 
 db.exec(`
 CREATE TABLE IF NOT EXISTS users (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   role TEXT NOT NULL CHECK (role IN ('dono','lojista')),
-  name TEXT NOT NULL,
+  name TEXT NOT NULL,              -- responsável (lojista) ou nome do dono
   email TEXT UNIQUE,
-  whatsapp TEXT,
+  whatsapp TEXT,                   -- contato do lojista
   password_hash TEXT,              -- PBKDF2-SHA256 (login real, ver server/index.js)
   salt TEXT,
+  store_name TEXT,                 -- nome da loja (perfil do lojista)
+  plan TEXT DEFAULT 'teste',       -- teste | ativo | cancelado (perfil do lojista)
+  plan_price REAL DEFAULT 97,      -- mensalidade do lojista (R$ 97 nos 3 primeiros meses, depois R$ 197)
+  plan_phase TEXT DEFAULT 'promo', -- promo (3 primeiros meses) | regular
+  bots_allowed INTEGER DEFAULT 1,  -- robôs liberados pela DK para este lojista (plano base: 1)
+  access_blocked INTEGER DEFAULT 0, -- 1 = acesso bloqueado pelo dono (login recusado)
+  purchase_confirmed INTEGER DEFAULT 0, -- 1 = compra/mensalidade confirmada (só assim o acesso é criado)
   created_at TEXT DEFAULT (datetime('now'))
 );
 
@@ -63,26 +81,12 @@ CREATE TABLE IF NOT EXISTS bots (
   purpose TEXT,
   prompt TEXT,
   niche TEXT,
+  modules TEXT,                    -- módulos ligados neste bot (JSON: ["atendimento","agenda","fichas",...])
   whatsapp_number TEXT,            -- número dedicado do bot (um por bot/lojista)
   enabled INTEGER DEFAULT 1,
   status TEXT DEFAULT 'parado',    -- iniciar | pausar | parar (controles do bot)
   followup_hours INTEGER DEFAULT 4,
   followup_message TEXT DEFAULT 'Oi {nome}! Você falou com a gente e não voltou. Ainda quer o orçamento? Posso te ajudar agora.',
-  created_at TEXT DEFAULT (datetime('now'))
-);
-
-CREATE TABLE IF NOT EXISTS bot_learning_config (
-  id INTEGER PRIMARY KEY CHECK (id = 1),
-  learning_enabled INTEGER DEFAULT 1,      -- o bot aprende sozinho com as conversas
-  learning_require_approval INTEGER DEFAULT 1 -- só usa o que aprendeu depois de aprovar
-);
-
-CREATE TABLE IF NOT EXISTS bot_learnings (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  bot_id INTEGER,
-  learned_text TEXT NOT NULL,      -- o que o bot aprendeu
-  source TEXT,                     -- de onde tirou (ex.: conversa com cliente)
-  status TEXT DEFAULT 'pendente',  -- pendente | aprovado | recusado (só aprovado entra na conversa)
   created_at TEXT DEFAULT (datetime('now'))
 );
 
@@ -343,6 +347,7 @@ CREATE TABLE IF NOT EXISTS meta_ads_config (
 
 CREATE TABLE IF NOT EXISTS meta_ads_events (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
+  owner_id INTEGER,                -- lojista dono do evento (NULL = demonstração)
   client_name TEXT NOT NULL,
   whatsapp_hash TEXT,              -- SHA-256 do WhatsApp (nunca o número aberto)
   event_name TEXT NOT NULL,        -- conversa_iniciada | orcamento_pedido | venda_fechada
@@ -358,6 +363,7 @@ CREATE TABLE IF NOT EXISTS meta_ads_events (
 
 CREATE TABLE IF NOT EXISTS broadcast_campaigns (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
+  owner_id INTEGER,                -- lojista dono da campanha (NULL = demonstração)
   name TEXT NOT NULL,
   template_type TEXT DEFAULT 'promocao', -- promocao | lembrete | novidade | personalizada
   message_text TEXT NOT NULL,
@@ -384,7 +390,7 @@ CREATE TABLE IF NOT EXISTS broadcast_recipients (
 );
 `);
 
-// Migração leve para bancos antigos do pacote v1 (colunas novas).
+// Migração leve para bancos antigos do pacote v2 (colunas novas).
 function ensureColumn(table, column, def) {
   const cols = db.prepare(`PRAGMA table_info(${table})`).all().map(c => c.name);
   if (!cols.includes(column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${def}`);
@@ -393,21 +399,34 @@ ensureColumn('catalog_products', 'discount_percent', 'REAL DEFAULT 0');
 ensureColumn('catalog_products', 'category', 'TEXT');
 ensureColumn('catalog_products', 'stock_qty', 'INTEGER DEFAULT 0');
 ensureColumn('bots', 'status', "TEXT DEFAULT 'parado'");
+ensureColumn('bots', 'modules', 'TEXT');
+ensureColumn('users', 'store_name', 'TEXT');
+ensureColumn('users', 'plan', "TEXT DEFAULT 'teste'");
+ensureColumn('users', 'plan_price', 'REAL DEFAULT 97');
+ensureColumn('users', 'plan_phase', "TEXT DEFAULT 'promo'");
+ensureColumn('users', 'bots_allowed', 'INTEGER DEFAULT 1');
+ensureColumn('users', 'access_blocked', 'INTEGER DEFAULT 0');
+ensureColumn('users', 'purchase_confirmed', 'INTEGER DEFAULT 0');
 ensureColumn('appointments', 'phone', 'TEXT');
 ensureColumn('appointments', 'service', 'TEXT');
 ensureColumn('appointments', 'professional_id', 'INTEGER');
 ensureColumn('appointments', 'confirm_status', "TEXT DEFAULT 'aguardando'");
 ensureColumn('appointments', 'confirm_48h_sent_at', 'TEXT');
 ensureColumn('appointments', 'reminder_2h_sent_at', 'TEXT');
+ensureColumn('broadcast_campaigns', 'owner_id', 'INTEGER');
+ensureColumn('meta_ads_events', 'owner_id', 'INTEGER');
 
 db.prepare(`INSERT OR IGNORE INTO settings (id) VALUES (1)`).run();
 db.prepare(`INSERT OR IGNORE INTO payment_config (id) VALUES (1)`).run();
 db.prepare(`INSERT OR IGNORE INTO reminder_config (id) VALUES (1)`).run();
 db.prepare(`INSERT OR IGNORE INTO meta_ads_config (id) VALUES (1)`).run();
-db.prepare(`INSERT OR IGNORE INTO bot_learning_config (id) VALUES (1)`).run();
 db.prepare(`INSERT OR IGNORE INTO automation_config (id) VALUES (1)`).run();
 
-// Dados de demonstração (mesmos exemplos do protótipo; apagar antes de vender)
+// Dados de demonstração (mesmos exemplos do protótipo; apagar antes de vender).
+// owner_id NULL = demonstração: aparece para qualquer lojista logado, como no
+// protótipo. Dados criados pelo lojista (ou ativados pelo dono para ele) têm
+// owner_id = o id do lojista e SÓ ele vê. Antes de vender, apague as linhas
+// de demonstração (ou suba um banco limpo) para não misturar com dados reais.
 const count = db.prepare('SELECT COUNT(*) c FROM bots').get().c;
 if (count === 0) {
   const ins = db.prepare(`INSERT INTO bots (name, purpose, niche, followup_hours, followup_message, status)
@@ -472,12 +491,6 @@ if (db.prepare('SELECT COUNT(*) c FROM financial_entries').get().c === 0) {
   fe.run('entrada', 'Venda de material (demo)', 80, 'manual');
   fe.run('saida', 'Tinta e agulhas (demo)', 60, 'manual');
   fe.run('entrada', 'Piercing — Juliana (demo)', 90, 'ia');
-}
-if (db.prepare('SELECT COUNT(*) c FROM bot_learnings').get().c === 0) {
-  const bl = db.prepare(`INSERT INTO bot_learnings (bot_id, learned_text, source, status) VALUES (?, ?, ?, ?)`);
-  bl.run(null, 'Quando o cliente pede para reservar um horário, pedir um sinal de R$ 50 e oferecer gerar o Pix do sinal.', 'Conversa com cliente (demo)', 'aprovado');
-  bl.run(null, 'Joia de trágus em ouro é a mais pedida no fim de semana.', 'Conversa com cliente (demo)', 'pendente');
-  bl.run(null, 'Clientes de tatuagem no antebraço costumam perguntar o tempo de cicatrização.', 'Conversa com cliente (demo)', 'pendente');
 }
 
 module.exports = db;

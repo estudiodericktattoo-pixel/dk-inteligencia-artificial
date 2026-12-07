@@ -27,7 +27,14 @@ function ruleReply({ text, area, bot, products }) {
     };
   }
   if (products && products.length) {
-    const lista = products.map(p => `• ${p.name} — R$ ${Number(p.price).toFixed(2)}`).join('\n');
+    const lista = products.map(p => {
+      const price = Number(p.price || 0);
+      const d = Math.min(100, Math.max(0, Number(p.discount_percent || 0)));
+      const final = +(price * (1 - d / 100)).toFixed(2);
+      return d > 0
+        ? `• ${p.name} — de R$ ${price.toFixed(2)} por R$ ${final.toFixed(2)}`
+        : `• ${p.name} — R$ ${price.toFixed(2)}`;
+    }).join('\n');
     return {
       reply: `Para ${area} eu tenho estas opções disponíveis:\n${lista}\nQuer que eu passe o valor e feche o pedido, ou só guardo o que você quer para o profissional te passar o orçamento depois?`,
       area, source: 'regras',
@@ -42,15 +49,12 @@ function ruleReply({ text, area, bot, products }) {
   };
 }
 
-async function aiReply({ text, area, bot, products, history = [], learnings = [] }) {
+async function aiReply({ text, area, bot, products, history = [] }) {
   const key = process.env.ANTHROPIC_API_KEY;
   if (!key) return ruleReply({ text, area, bot, products });
 
-  // Aprendizado do bot: só o que foi APROVADO entra na conversa.
-  const learned = (learnings || []).filter(l => l && l.status === 'aprovado')
-    .map(l => `- ${l.learned_text}`).join('\n');
-  const prompt = bot && bot.prompt ? bot.prompt : `Você é o bot de atendimento da DK Inteligência Artificial. Atenda com educação, em português, de forma curta. Área do cliente: ${area || 'a definir'}. Se o cliente perguntar preço, peça os detalhes e guarde as informações para o profissional passar o orçamento depois. Nunca invente preços. Catálogo disponível: ${(products || []).map(p => `${p.name} (R$ ${p.price})`).join(', ') || 'nenhum'}.`;
-  const system = learned ? `${prompt}\n\nO que você aprendeu com os clientes (aprovado pelo dono, use quando fizer sentido):\n${learned}` : prompt;
+  const prompt = bot && bot.prompt ? bot.prompt : `Você é o bot de atendimento da DK Inteligência Artificial. Atenda com educação, em português, de forma curta. Área do cliente: ${area || 'a definir'}. Se o cliente perguntar preço, peça os detalhes e guarde as informações para o profissional passar o orçamento depois. Nunca invente preços. Catálogo disponível: ${(products || []).map(p => { const price = Number(p.price || 0); const d = Math.min(100, Math.max(0, Number(p.discount_percent || 0))); const final = +(price * (1 - d / 100)).toFixed(2); return `${p.name} (R$ ${final.toFixed(2)})`; }).join(', ') || 'nenhum'}.`;
+  const system = prompt;
   try {
     const res = await fetch('https://api.anthropic.com/v1/messages', {
       method: 'POST',

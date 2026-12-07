@@ -21,7 +21,9 @@ button.active { background: var(--roxo); color: #fff; border-color: var(--roxo);
 .badge.blink, .blink { animation: pulse 1s infinite; }
 .alert-blink { display: block; width: calc(100% - 32px); margin: 12px 16px; padding: 14px; background: var(--vermelho-claro); border: 2px solid var(--vermelho); border-radius: 12px; animation: pulse 1.2s infinite; font-size: 15px; text-align: left; }
 .alert { margin: 12px 16px; padding: 12px; background: #fef3c7; border: 1px solid #f59e0b; border-radius: 10px; }
-.learn-banner { display: block; width: calc(100% - 32px); margin: 12px 16px; padding: 12px; background: #f3efff; border: 2px solid var(--roxo); border-radius: 12px; animation: pulse 1.2s infinite; text-align: left; font-size: 15px; }
+.seal { background: #f3efff; border: 1px solid var(--roxo); border-radius: 10px; padding: 10px 12px; font-weight: 600; color: var(--roxo-escuro); }
+.more-toggle { display: block; width: 100%; margin: 16px 0 4px; padding: 12px; background: #fff; border: 1px solid var(--borda); border-radius: 12px; font-weight: 700; color: var(--roxo-escuro); }
+.owner-card { margin: 12px 0; }
 @keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: .55; } }
 .hero { padding: 24px 16px; max-width: 860px; margin: 0 auto; }
 .hero h1 { font-size: 30px; margin: 0 0 8px; line-height: 1.2; }
@@ -50,7 +52,6 @@ button.active { background: var(--roxo); color: #fff; border-color: var(--roxo);
 textarea { width: 100%; }
 .item { border-top: 1px solid #eee; padding: 10px 0; display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
 .item.blink-row { animation: pulse 1.4s infinite; }
-.item.learn-new { background: #f3efff; border-radius: 10px; padding: 10px; }
 .chip { display: inline-block; background: #f3efff; border-radius: 999px; padding: 4px 10px; margin: 4px; }
 .chips { display: flex; gap: 6px; flex-wrap: wrap; margin: 8px 0; }
 .small { color: var(--cinza); font-size: 13px; }

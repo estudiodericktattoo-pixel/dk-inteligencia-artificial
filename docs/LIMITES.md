@@ -1,20 +1,34 @@
-# Limites — o que é real, o que é simulado, o que falta (DK v2, 06/12/2026)
+# Limites — o que é real, o que é simulado, o que falta (DK v3, 06/12/2026)
 
 ## O que é real neste pacote
 
 - Servidor Node + Express + SQLite com todas as tabelas e rotas (ver
   `docs/FEATURES.md`).
 - **Login real com senha e token no servidor**: hash PBKDF2-SHA256, sessão de
-  7 dias (só o hash do token é guardado), uma conta principal só, "Esqueci a
-  senha" com código de 6 números (60 min, uso único, 5 tentativas), trocar
-  senha e cancelar/excluir conta. Sem token, o servidor devolve só dados
+  7 dias (só o hash do token é guardado), uma conta principal só (o dono),
+  "Esqueci a senha" com código de 6 números (60 min, uso único, 5 tentativas),
+  trocar senha e cancelar/excluir conta. Sem token, o servidor devolve só dados
   públicos — sem login não dá para ver clientes, fichas, financeiro nem bots.
+- **Área do dono (DK), separada do CRM do lojista:** lista de lojistas com
+  perfil, plano (teste/ativo/cancelado) e robôs liberados; o dono atualiza o
+  perfil do lojista (salva na hora e reflete no CRM dele), cria/bloqueia o
+  acesso e redefine a senha, e ativa robôs para ele — o robô extra aumenta
+  sozinho os robôs liberados. O acesso do lojista só é criado depois da
+  compra/mensalidade confirmada (sem cadastro livre). O lojista não vê a
+  Área do dono e não recebe dado do dono nem de outro lojista: o bloqueio é
+  no servidor (`GET /api/overview` e o CRUD filtram por `owner_id` e as
+  rotas `/api/owner/*` exigem role `dono`). O limite de robôs é aplicado no
+  servidor (`POST /api/bots` recusa criar além de `bots_allowed`) e o CRM
+  mostra o selo "Robôs liberados pela DK pra você: X de Y".
+- **Menu simplificado:** só 6 áreas grandes na tela inicial (Visão geral,
+  Robô do WhatsApp, Falta responder, Agenda, Clientes e Dinheiro); o resto
+  fica em "Mais ferramentas", fechado por padrão.
 - Cliente React roxo (#7c3aed): página inicial curta no jeito da Atendrix,
   simulador do bot, navegação interna por **janelas** (tela de módulos →
   janela em tela cheia com Voltar / X / Esc), Dashboard, Atendimento (IA
-  Comercial, Bot Técnico, Robô aprende, Robô cria imagem, Sem resposta),
-  Agendamento Inteligente, Central de Automações, Comercial, Financeiro,
-  Gestão e Configurações.
+  Comercial, Bot Técnico, Robô cria imagem, Sem resposta), Agendamento
+  Inteligente, Central de Automações, Comercial, Financeiro, Gestão e
+  Configurações.
 - Regras de negócio: preço em duas fases, follow-up separado por bot,
   catálogo filtrado por local do piercing, preço final com desconto,
   catálogo separado por categorias, controle de estoque, fichas com nome
@@ -23,38 +37,55 @@
   agendamento inteligente com confirmação 48h e lembrete 2h no servidor
   (a cada 15 min, sem duplicar), Meta Ads com os 3 eventos e disparo em
   massa com campanhas (receberam, leram, responderam).
-- **Workshop removido por completo** e **área do dono removida por completo**.
-
-## O que foi removido com a área do dono (atenção)
-
-Quando a área do dono foi removida do protótipo, saíram junto:
-
-1. **Criar acesso de lojista** — não há como criar login para quem comprou.
-2. **Adicionar robô para o lojista** — não há entrega de robô por lojista.
-3. **Configurar nicho / entrega por lojista** — não há seleção de nicho nem
-   módulos por lojista.
-
-Ou seja: hoje o pacote tem **uma conta principal só**. O checkout simulado
-registra a assinatura em "teste", mas **não libera acesso sozinho**. Para
-vender de verdade, é preciso reconstruir a liberação de acesso depois da
-compra confirmada (Mercado Pago → webhook → criar acesso do lojista com
-login e senha próprios, com bloqueio no servidor para cada lojista ver só
-os dados dele). Não venda acesso antes de isso existir.
+- **Não existem nesta versão:** o modo de apresentação para eventos e o
+  módulo de sugestões automáticas do bot (removidos do protótipo v33).
+  Verificado por busca no pacote inteiro: zero ocorrências.
 
 ## Preço do bot extra — divergência a confirmar
 
-- O pacote antigo (v1) usava **+R$ 29/mês** por bot extra.
-- A página pública do protótipo atual mostra **+R$ 47/mês**.
-- Este pacote v2 manteve o valor do protótipo atual: **+R$ 47/mês**.
+- O site no ar (Vercel, v1) mostra **+R$ 29/mês** por bot extra.
+- A página pública do protótipo atual (v33) mostra **+R$ 47/mês**.
+- Este pacote v3 mantém o valor do protótipo atual: **+R$ 47/mês**
+  (`extra_bot_price` na tabela `settings`, `.env.example` e na tela de
+  vendas). O valor antigo (+R$ 29) não aparece em nenhum lugar do pacote.
 - O Derick ainda não confirmou qual valor vale. Antes de lançar, confirme
-  R$ 29 ou R$ 47 e ajuste em Configurações → Ajustes da plataforma
-  (ou `extra_bot_price` na tabela `settings`).
+  R$ 29 ou R$ 47 e ajuste em Ajustes (ou `extra_bot_price` na tabela
+  `settings`). Se valer R$ 29, é só trocar esse número em um lugar.
+
+## Limites conhecidos desta versão (leia antes de vender)
+
+1. **Dados de demonstração compartilhados.** As linhas de demonstração
+   (bots "Bot tatuagem / Bot venda de material / Bot piercing", clientes
+   Rafael/Juliana/Mariana/Paulo, pendentes, follow-ups e lançamentos
+   financeiros) têm `owner_id = NULL` e aparecem para qualquer lojista
+   logado, como no protótipo. Os dados que o lojista cria (ou que o dono
+   ativa para ele) têm `owner_id` = o id dele e só ele vê. **Antes de
+   vender, apague as linhas de demonstração** (ou suba um banco limpo),
+   para não misturar exemplo com dado real. A contagem de robôs do selo
+   ("X de Y") e o limite de criação contam só os robôs do próprio lojista,
+   não os de demonstração.
+2. **Configurações globais (não por lojista).** Preço (`settings`), chave
+   Pix (`payment_config`), Meta Ads (`meta_ads_config`), lembretes
+   (`reminder_config`) e automações (`automation_config`) ainda são uma
+   linha só, igual para todos — como no protótipo. Na prática, isso quer
+   dizer: se dois lojistas usarem o mesmo servidor, o Pix e o Pixel
+   configurados valem para os dois. Para vender de verdade com vários
+   lojistas no mesmo servidor, é preciso migrar essas tabelas para uma
+   linha por lojista (com `owner_id`) — ver "O que FALTA" abaixo.
+3. **Artes da IA (`tattoo_arts`) sem dono.** As artes geradas não têm
+   `owner_id` e aparecem para qualquer lojista logado. Mesmo tratamento do
+   item 1: apagar as de demonstração antes de vender; migrar com
+   `owner_id` junto com o item 2.
+4. **Confirmação de compra marcada à mão.** O checkout do Mercado Pago é
+   simulado e não libera acesso sozinho — o dono marca a confirmação ao
+   criar o acesso na Área do dono. Para automatizar, ligue o webhook do
+   Mercado Pago à criação de acesso (ver "O que FALTA").
 
 ## O que é simulado / precisa ligar de verdade
 
 | Item | Estado no pacote | Para ligar de verdade |
 |---|---|---|
-| IA do bot | Sem `ANTHROPIC_API_KEY`, responde por regras (modo demonstração). Com a chave, responde pela API da IA, com os aprendizados aprovados no prompt. | Preencher `ANTHROPIC_API_KEY` no `.env` / na Vercel |
+| IA do bot | Sem `ANTHROPIC_API_KEY`, responde por regras (modo demonstração). Com a chave, responde pela API da IA. | Preencher `ANTHROPIC_API_KEY` no `.env` / na Vercel |
 | Arte com IA | Sem `OPENAI_API_KEY`, gera um esboço-base em SVG, marcado como base. Com a chave, gera a imagem de verdade (DALL-E). | Preencher `OPENAI_API_KEY` no `.env` / na Vercel |
 | WhatsApp | Sem `WHATSAPP_TOKEN`, só registra a mensagem e devolve link `wa.me`. As automações de agendamento (48h/2h) são registradas como simulação. | Meta Business + número só para o bot + `WHATSAPP_TOKEN` e `WHATSAPP_PHONE_NUMBER_ID` |
 | Disparo em massa (Campanhas) | **Simulação.** Sem `WHATSAPP_TOKEN` + `WHATSAPP_PHONE_NUMBER_ID` + modelo aprovado, a campanha só é registrada. | API oficial do WhatsApp Business + número só para o bot + modelos aprovados no Meta Business + só mandar para quem já falou com a loja e autorizou |
@@ -67,6 +98,14 @@ os dados dele). Não venda acesso antes de isso existir.
 ## Vercel — o que o deploy atual entrega (leia antes de lançar)
 
 O `vercel.json` deste pacote publica o **client compilado (site estático)**.
+**Correção v2.1 (2026-12-06), mantida na v3:** o deploy da v2 falhou na Vercel com
+`npm run build --prefix client` retornando código 254 — `vite: not found`.
+Causa: a Vercel só roda `npm install` na raiz (`pacote-dk/`), e o Vite vive
+em `client/package.json`; sem instalar as dependências do client, o build
+não tinha o binário do Vite. Correção: `vercel.json` tem
+`"installCommand": "npm install && npm install --prefix client"`, e o fluxo
+completo (instalação limpa, sem `node_modules`, + build) foi testado de novo
+na v3 e passa.
 Isso quer dizer:
 
 - **O que funciona no site da Vercel sozinho:** página de vendas, simulador
@@ -84,23 +123,26 @@ Isso quer dizer:
 
 ## O que FALTA antes de vender para lojistas
 
-1. **Liberação de acesso depois da compra** (ver "O que foi removido com a
-   área do dono" acima): Mercado Pago → webhook → criar acesso do lojista,
-   com bloqueio no servidor por lojista.
+1. **Confirmar o preço do bot extra** (R$ 29 ou R$ 47 — ver acima).
 2. **Banco de produção.** O SQLite local (`server/dados.db`) não sobrevive
    bem na Vercel. Usar Vercel Postgres, Neon ou Supabase e migrar o esquema
-   de `server/db.js`.
+   de `server/db.js` — incluindo as configurações globais por lojista e as
+   artes da IA (ver "Limites conhecidos", itens 2 e 3).
 3. **Servidor online** (Render/Railway/VPS) + `VITE_API_URL` — ver item
    "Vercel" acima.
 4. **WhatsApp oficial** via Meta Business, com número só para o bot, e
    modelos de mensagem aprovados (confirmação 48h, lembrete 2h, campanhas).
-5. **Envio de e-mail de verdade** para o código de "Esqueci a senha".
-6. **Confirmar o preço do bot extra** (R$ 29 ou R$ 47 — ver acima).
-7. **Domínio** (`dkinteligencia.com.br`) no Registro.br, ligado na Vercel.
-8. **Teste com 1 lojista piloto** antes de vender para os outros.
-9. **Revisão da interface** — este pacote reconstrói as telas; confira cada
-   fluxo (vendas, simulador, login, janelas, agenda, fichas, financeiro)
-   antes de apresentar.
+5. **Mercado Pago de verdade** + webhook ligando a confirmação de pagamento
+   à criação automática do acesso do lojista (hoje a confirmação é marcada
+   à mão pelo dono na Área do dono).
+6. **Envio de e-mail de verdade** para o código de "Esqueci a senha".
+7. **Apagar os dados de demonstração** antes de vender (ver "Limites
+   conhecidos", item 1).
+8. **Domínio** (`dkinteligencia.com.br`) no Registro.br, ligado na Vercel.
+9. **Teste com 1 lojista piloto** antes de vender para os outros.
+10. **Revisão da interface** — este pacote reconstrói as telas; confira cada
+    fluxo (vendas, simulador, login, janelas, agenda, fichas, financeiro,
+    Área do dono) antes de apresentar.
 
 ## O que NÃO fazer
 

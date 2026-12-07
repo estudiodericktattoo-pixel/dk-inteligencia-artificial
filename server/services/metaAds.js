@@ -1,7 +1,7 @@
 // Meta Ads — API de Conversões da Meta (Conversions API)
 // Fluxo: anúncio Click to WhatsApp → pessoa chama no WhatsApp → bot DK atende
 // → venda fechada → o CRM avisa a Meta que aquela conversa virou venda, para
-// a Meta aprender qual anúncio vende e otimizar os anúncios.
+// a Meta saber qual anúncio vende e otimizar os anúncios.
 //
 // LIGAR DE VERDADE: conta no Meta Business autorizada, Pixel / conjunto de
 // dados criado no Gerenciador de Eventos, e token da API de Conversões

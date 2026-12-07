@@ -1,8 +1,13 @@
-// DK — plataforma de gestão, atendimento e IA para tatuadores
+// DK — plataforma de gestão, atendimento e IA para tatuadores (v3, protótipo v33)
 // Só "DK" (não "DK Ink"). Cor principal roxa #7c3aed, branco e tons claros.
 // Navegação interna por JANELAS: tela de módulos -> janela em tela cheia
 // (Voltar / X / Esc). Sem menu lateral, sem cartões soltos.
-// Página inicial curta, no jeito da Atendrix, sem seleção de categorias.
+// Página inicial: só 6 áreas grandes e claras; o resto fica em
+// "Mais ferramentas" (fechado por padrão). Página inicial curta, no jeito
+// da Atendrix, sem seleção de categorias.
+// Área do dono (DK) é tela separada, só para role 'dono'.
+// NÃO EXISTEM aqui: modo de apresentação para eventos nem o módulo que
+// o módulo de sugestões automáticas do bot (removido do protótipo v33).
 import React, { useEffect, useState, useRef } from 'react';
 import { api } from './api.js';
 
@@ -18,44 +23,33 @@ const CONFIRM_LABELS = {
   realizado: 'Realizado', nao_compareceu: 'Não compareceu',
 };
 
-// Grupos da tela de módulos -> janelas
-const GROUPS = [
-  { id: 'dashboard', title: 'Dashboard', sections: [
-    { key: 'dashboard', name: 'Visão geral', hint: 'Resumo, agenda de hoje, vendas e pendentes' },
-  ]},
-  { id: 'atendimento', title: 'Atendimento', sections: [
-    { key: 'ia-comercial', name: 'IA Comercial', hint: 'Atendente comercial, bots e vendas' },
-    { key: 'bot-tecnico', name: 'Bot Técnico', hint: 'Tira dúvidas técnicas de tatuagem' },
-    { key: 'robo-aprende', name: 'Robô aprende', hint: 'O que o bot aprendeu — aprove se quiser' },
-    { key: 'robo-cria-imagem', name: 'Robô cria imagem', hint: 'Arte com IA como base para o tatuador' },
-    { key: 'sem-resposta', name: 'Sem resposta e follow-up', hint: 'Quem falta responder, piscando' },
-  ]},
-  { id: 'agendamento', title: 'Agendamento', sections: [
-    { key: 'agenda', name: 'Agenda inteligente', hint: 'Agendamentos, confirmação 48h e lembrete 2h' },
-    { key: 'automacoes', name: 'Central de Automações', hint: 'Liga/desliga e textos das automações' },
-  ]},
-  { id: 'comercial', title: 'Comercial', sections: [
-    { key: 'funil', name: 'Funil de clientes', hint: 'Clientes, leads, orçamentos e pedidos' },
-    { key: 'disparo', name: 'Disparo em massa', hint: 'Campanhas para a base de clientes' },
-  ]},
-  { id: 'financeiro', title: 'Financeiro', sections: [
-    { key: 'financeiro', name: 'Financeiro', hint: 'Receitas, despesas, lucro e relatórios' },
-    { key: 'cobranca', name: 'Cobrança', hint: 'Cobranças e Pix' },
-  ]},
-  { id: 'gestao', title: 'Gestão', sections: [
-    { key: 'produtos', name: 'Produtos e estoque', hint: 'Catálogo com preço, desconto e estoque' },
-    { key: 'fotos', name: 'Fotos', hint: 'Portfólio e fotos do catálogo' },
-    { key: 'profissionais', name: 'Profissionais', hint: 'Equipe e quem atende cada horário' },
-    { key: 'anamnese', name: 'Ficha de anamnese', hint: 'Ficha completa, segura, com assinatura' },
-    { key: 'menor', name: 'Ficha de menor de idade', hint: 'Autorização do responsável' },
-  ]},
-  { id: 'configuracoes', title: 'Configurações', sections: [
-    { key: 'ajustes', name: 'Ajustes da plataforma', hint: 'Preço, pagamento, lembretes e Minha conta' },
-    { key: 'meta-ads', name: 'Conectar Meta Ads', hint: 'Pixel e API de Conversões (simulado)' },
-  ]},
+// Menu simplificado (protótipo v33): a tela inicial mostra SÓ 6 áreas
+// grandes e claras, sem grupos nem submenus. Todo o resto fica escondido
+// atrás do botão "Mais ferramentas", fechado por padrão.
+const MAIN_SECTIONS = [
+  { key: 'dashboard', name: 'Visão geral', hint: 'Resumo, agenda de hoje, vendas e pendentes' },
+  { key: 'ia-comercial', name: 'Robô do WhatsApp', hint: 'Atendente comercial, bots e vendas' },
+  { key: 'sem-resposta', name: 'Falta responder', hint: 'Quem falta responder, piscando' },
+  { key: 'agenda', name: 'Agenda', hint: 'Agendamentos, confirmação 48h e lembrete 2h' },
+  { key: 'funil', name: 'Clientes', hint: 'Clientes, leads, orçamentos e pedidos' },
+  { key: 'financeiro', name: 'Dinheiro', hint: 'Receitas, despesas, lucro e relatórios' },
+];
+const MORE_SECTIONS = [
+  { key: 'produtos', name: 'Produtos', hint: 'Catálogo com preço, desconto e estoque' },
+  { key: 'fotos', name: 'Fotos', hint: 'Portfólio e fotos do catálogo' },
+  { key: 'anamnese', name: 'Fichas', hint: 'Ficha de anamnese e de menor de idade' },
+  { key: 'menor', name: 'Ficha de menor de idade', hint: 'Autorização do responsável' },
+  { key: 'profissionais', name: 'Equipe', hint: 'Profissionais e quem atende cada horário' },
+  { key: 'cobranca', name: 'Cobrança', hint: 'Cobranças e Pix' },
+  { key: 'disparo', name: 'Disparo', hint: 'Disparo em massa / campanhas' },
+  { key: 'robo-cria-imagem', name: 'Arte com IA', hint: 'Arte com IA como base para o tatuador' },
+  { key: 'automacoes', name: 'Automações', hint: 'Central de Automações: liga/desliga e textos' },
+  { key: 'bot-tecnico', name: 'Bot Técnico', hint: 'Tira dúvidas técnicas de tatuagem' },
+  { key: 'meta-ads', name: 'Anúncios', hint: 'Conectar Meta Ads: Pixel e API de Conversões (simulado)' },
+  { key: 'ajustes', name: 'Ajustes', hint: 'Preço, pagamento, lembretes e Minha conta' },
 ];
 const SECTION_META = {};
-GROUPS.forEach(g => g.sections.forEach(s => { SECTION_META[s.key] = { ...s, group: g.title }; }));
+[...MAIN_SECTIONS, ...MORE_SECTIONS].forEach(s => { SECTION_META[s.key] = s; });
 
 export default function App() {
   const [auth, setAuth] = useState({ has_owner: false, user: null });
@@ -85,8 +79,8 @@ export default function App() {
   }, [win]);
 
   const logged = !!auth.user;
+  const isOwner = auth.user?.role === 'dono';
   const pending = (data?.pending || []).length;
-  const learningsNew = (data?.botLearnings || []).filter(l => l.status === 'pendente').length;
   const settings = data?.settings || { promo_price: 97, regular_price: 197, promo_months: 3, extra_bot_price: 47, trial_days: 7 };
 
   const logout = async () => { await api.logout(); api.setToken(null); setAuth({ ...auth, user: null }); setData(null); setWin(null); setTab('vendas'); };
@@ -101,7 +95,12 @@ export default function App() {
             <button className={tab === 'simulador' ? 'active' : ''} onClick={() => setTab('simulador')}>Simulador do bot</button>
             <button className="cta-small" onClick={() => setTab('entrar')}>Entrar</button>
           </>}
-          {logged && <>
+          {logged && isOwner && <>
+            <span className="small">Olá, {auth.user.name} (DK)</span>
+            <button onClick={() => { setWin(null); }}>Área do dono</button>
+            <button onClick={logout}>Sair</button>
+          </>}
+          {logged && !isOwner && <>
             <span className="small">Olá, {auth.user.name}</span>
             <button onClick={() => { setWin(null); }}>Meu painel</button>
             <button onClick={logout}>Sair</button>
@@ -115,14 +114,15 @@ export default function App() {
       {!logged && tab === 'simulador' && <Simulator bots={data?.bots || []} />}
       {!logged && tab === 'entrar' && <AuthScreen auth={auth} onLogged={load} />}
 
-      {logged && !win && data && <ModulesScreen data={data} pending={pending} learningsNew={learningsNew} onOpen={setWin} />}
+      {logged && isOwner && <OwnerPanel />}
+      {logged && !isOwner && !win && data && <ModulesScreen data={data} pending={pending} onOpen={setWin} />}
       {logged && win && data && (
         <div className="window" role="dialog" aria-modal="true">
           <div className="window-bar">
             <button className="back" onClick={() => setWin(null)}>← Voltar</button>
             <div className="window-title">
               <strong>{SECTION_META[win]?.name}</strong>
-              <span className="small">{SECTION_META[win]?.group} · {SECTION_META[win]?.hint}</span>
+              <span className="small">{SECTION_META[win]?.hint}</span>
             </div>
             {win === 'sem-resposta' && pending > 0 && <span className="badge blink">{pending} sem resposta</span>}
             <button className="close" onClick={() => setWin(null)} aria-label="Fechar">✕</button>
@@ -158,7 +158,7 @@ function Sales({ settings, onStart, onLogin }) {
           <div className="msg bot">Oi! Vocês atendem hoje? 😊</div>
           <div className="msg bot">Olá! Sim, temos horário hoje às 16h. Posso agendar para você?</div>
           <div className="msg voce">Pode sim!</div>
-          <div className="small">🤖 Respondido pela IA · O bot aprende sozinho com as conversas</div>
+          <div className="small">🤖 Respondido pela IA · Responde na hora, 24h por dia</div>
         </div>
         <div className="strip"><span>24/7</span> a IA responde na hora, todo dia <span>·</span> <span>1 painel</span> tudo junto <span>·</span> <span>Pix</span> na hora de fechar <span>·</span> <span>7 dias</span> grátis, sem cartão</div>
         <div className="cards6">
@@ -220,7 +220,7 @@ function Simulator({ bots }) {
   return (
     <section className="card">
       <h2>Simulador do bot</h2>
-      <p className="small">O bot aprende sozinho com as conversas. Ele também escuta áudio e lê imagem no WhatsApp de verdade.</p>
+      <p className="small">O bot também escuta áudio e lê imagem no WhatsApp de verdade.</p>
       <label>Bot:
         <select value={botId} onChange={e => setBotId(e.target.value)}>
           <option value="">Bot principal (geral)</option>
@@ -279,6 +279,7 @@ function AuthScreen({ auth, onLogged }) {
     <section className="card auth">
       <h2>{mode === 'register' ? 'Criar a conta principal' : mode === 'forgot' ? 'Esqueci minha senha' : mode === 'reset-code' ? 'Digite o código' : 'Entrar na DK'}</h2>
       {!auth.has_owner && <p className="small">Ainda não existe conta principal. Crie a primeira conta — depois dela, só entra quem tem e-mail e senha.</p>}
+      {auth.has_owner && <p className="small">Lojista: entre com o e-mail e a senha liberados pela DK depois da compra confirmada. Sem cadastro livre.</p>}
       {auth.has_owner && mode === 'register' && <p className="small">Já existe uma conta principal. Entre com e-mail e senha.</p>}
       {mode === 'register' && <div className="row"><input placeholder="Seu nome" value={name} onChange={e => setName(e.target.value)} /></div>}
       <div className="row"><input placeholder="E-mail da conta" value={email} onChange={e => setEmail(e.target.value)} /></div>
@@ -310,37 +311,45 @@ function AuthScreen({ auth, onLogged }) {
 }
 
 // ---------- tela de módulos (primeira página interna) ----------
-function ModulesScreen({ data, pending, learningsNew, onOpen }) {
+// Menu simplificado (protótipo v33): só 6 áreas grandes e claras, sem
+// grupos nem submenus. O resto fica em "Mais ferramentas", fechado por padrão.
+function ModulesScreen({ data, pending, onOpen }) {
+  const [showMore, setShowMore] = useState(false);
   const followupsDue = (data.followups || []).filter(f => f.status === 'aguardando').length;
+  const myBots = data.myBots || null;
+  const storeName = data.profile?.store_name || data.settings?.store_name || 'DK';
   return (
     <main className="modules">
-      <h1>{data.settings?.store_name || 'DK'} — painel de gestão</h1>
-      <p className="small">Cada módulo abre na sua própria janela. Toque em um módulo para abrir.</p>
+      <h1>{storeName} — painel de gestão</h1>
+      <p className="small">Toque em uma área para abrir. Cada área abre na sua própria janela.</p>
+      {myBots && <p className="seal">🤖 Robôs liberados pela DK pra você: {myBots.released} de {myBots.allowed}</p>}
       {pending > 0 && (
         <button className="alert-blink" onClick={() => onOpen('sem-resposta')}>
           {pending} pessoa(s) esperando resposta{ followupsDue > 0 ? ` · ${followupsDue} follow-up(s) pronto(s)` : '' } — toque para ver quem está esperando
         </button>
       )}
-      {learningsNew > 0 && (
-        <button className="learn-banner" onClick={() => onOpen('robo-aprende')}>
-          🤖 Bot aprendeu algo novo ({learningsNew} aguardando sua aprovação) — toque para aprovar se quiser
-        </button>
+      <div className="module-grid">
+        {MAIN_SECTIONS.map(s => (
+          <button key={s.key} className="module" onClick={() => onOpen(s.key)}>
+            <strong>{s.name}</strong>
+            <span className="small">{s.hint}</span>
+            {s.key === 'sem-resposta' && pending > 0 && <span className="badge blink">{pending}</span>}
+          </button>
+        ))}
+      </div>
+      <button className="more-toggle" onClick={() => setShowMore(v => !v)}>
+        {showMore ? '▲ Esconder mais ferramentas' : '▼ Mais ferramentas'}
+      </button>
+      {showMore && (
+        <div className="module-grid">
+          {MORE_SECTIONS.map(s => (
+            <button key={s.key} className="module" onClick={() => onOpen(s.key)}>
+              <strong>{s.name}</strong>
+              <span className="small">{s.hint}</span>
+            </button>
+          ))}
+        </div>
       )}
-      {GROUPS.map(g => (
-        <section key={g.id} className="group">
-          <h2>{g.title}</h2>
-          <div className="module-grid">
-            {g.sections.map(s => (
-              <button key={s.key} className="module" onClick={() => onOpen(s.key)}>
-                <strong>{s.name}</strong>
-                <span className="small">{s.hint}</span>
-                {s.key === 'sem-resposta' && pending > 0 && <span className="badge blink">{pending}</span>}
-                {s.key === 'robo-aprende' && learningsNew > 0 && <span className="badge blink">{learningsNew} novo</span>}
-              </button>
-            ))}
-          </div>
-        </section>
-      ))}
       <p className="small">Clientes: {(data.clients || []).length} · Robôs: {(data.bots || []).length} · Produtos: {(data.catalog || []).length}</p>
     </main>
   );
@@ -394,7 +403,6 @@ function SectionView({ section, data, fin, reload, onOpen }) {
     case 'dashboard': return <Dashboard data={data} fin={fin} onOpen={onOpen} />;
     case 'ia-comercial': return <CommercialBot data={data} reload={reload} />;
     case 'bot-tecnico': return <TechBot />;
-    case 'robo-aprende': return <BotLearns data={data} reload={reload} />;
     case 'robo-cria-imagem': return <CreateArt data={data} reload={reload} />;
     case 'sem-resposta': return <Pending data={data} reload={reload} />;
     case 'agenda': return <Agenda data={data} reload={reload} />;
@@ -434,11 +442,6 @@ function Dashboard({ data, fin, onOpen }) {
           <button onClick={() => onOpen('sem-resposta')}>Responder agora</button>
         </div>
       )}
-      {(data.botLearnings || []).filter(l => l.status === 'pendente').length > 0 && (
-        <div className="learn-banner" onClick={() => onOpen('robo-aprende')}>
-          🤖 Bot aprendeu algo novo — toque para aprovar se quiser
-        </div>
-      )}
       <div className="stats">
         <div className="stat"><span>Financeiro de hoje</span><strong>{fin ? BRL(fin.today.entrada - fin.today.saida) : '—'}</strong><small>Entrou {fin ? BRL(fin.today.entrada) : ''} · Saiu {fin ? BRL(fin.today.saida) : ''}</small></div>
         <div className="stat"><span>Mês atual (lucro)</span><strong>{fin ? BRL(fin.month.lucro) : '—'}</strong><small>Entrou {fin ? BRL(fin.month.entrada) : ''} · Saiu {fin ? BRL(fin.month.saida) : ''}</small></div>
@@ -469,6 +472,7 @@ function CommercialBot({ data, reload }) {
   const [fuHours, setFuHours] = useState({});
   const [fuMsg, setFuMsg] = useState({});
 
+  const atLimit = data.myBots ? data.myBots.released >= data.myBots.allowed : false;
   const create = async () => {
     if (!name.trim()) { alert('Dê um nome para o bot (ex.: Bot tatuagem).'); return; }
     const r = await api.add('bots', { name: name.trim(), purpose, whatsapp_number: wa || null, status: 'parado', enabled: 0 });
@@ -487,12 +491,13 @@ function CommercialBot({ data, reload }) {
   return (
     <div>
       <h3>IA Comercial — atendente que vende</h3>
-      <p className="small">O bot atende no WhatsApp, tira dúvidas, orça e fecha a venda. Plano base: 1 bot. Bots extras são opcionais e custam +R$ {data.settings?.extra_bot_price || 47}/mês cada.</p>
+      {data.myBots && <p className="seal">🤖 Robôs liberados pela DK pra você: {data.myBots.released} de {data.myBots.allowed}</p>}
+      <p className="small">O bot atende no WhatsApp, tira dúvidas, orça e fecha a venda. Plano base: 1 bot. Bots extras são opcionais e custam +R$ {data.settings?.extra_bot_price || 47}/mês cada — o robô extra é ativado pela DK pra você.</p>
       <Simulator bots={data.bots || []} />
       <h3>Meus bots</h3>
       {(data.bots || []).map(b => (
         <div key={b.id} className="item bot-item">
-          <div><strong>{b.name}</strong> — {b.purpose || ''} — status: <strong>{b.status || 'parado'}</strong> — follow-up a cada {b.followup_hours}h</div>
+          <div><strong>{b.name}</strong>{b.owner_id ? '' : ' (demo)'} — {b.purpose || ''} — status: <strong>{b.status || 'parado'}</strong> — follow-up a cada {b.followup_hours}h{b.modules ? ` — módulos: ${JSON.parse(b.modules).join(', ')}` : ''}</div>
           <div className="row">
             <button onClick={() => setStatus(b, 'iniciado')}>Iniciar</button>
             <button onClick={() => setStatus(b, 'pausado')}>Pausar</button>
@@ -514,10 +519,14 @@ function CommercialBot({ data, reload }) {
         </div>
       ))}
       <h3>Adicionar bot</h3>
-      <div className="row"><input placeholder="Nome do bot (ex.: Bot piercing)" value={name} onChange={e => setName(e.target.value)} /></div>
-      <div className="row"><input placeholder="Para que serve? (ex.: só orçamento de piercing)" value={purpose} onChange={e => setPurpose(e.target.value)} /></div>
-      <div className="row"><input placeholder="WhatsApp que o bot vai atender (número dedicado)" value={wa} onChange={e => setWa(e.target.value)} /></div>
-      <button className="cta" onClick={create}>Criar bot (nasce parado)</button>
+      {atLimit
+        ? <p className="small">Você já tem {data.myBots.released} de {data.myBots.allowed} robô(s) liberado(s). Para liberar outro robô, fale com a DK — é a DK quem ativa o robô extra pra você.</p>
+        : <>
+          <div className="row"><input placeholder="Nome do bot (ex.: Bot piercing)" value={name} onChange={e => setName(e.target.value)} /></div>
+          <div className="row"><input placeholder="Para que serve? (ex.: só orçamento de piercing)" value={purpose} onChange={e => setPurpose(e.target.value)} /></div>
+          <div className="row"><input placeholder="WhatsApp que o bot vai atender (número dedicado)" value={wa} onChange={e => setWa(e.target.value)} /></div>
+          <button className="cta" onClick={create}>Criar bot (nasce parado)</button>
+        </>}
     </div>
   );
 }
@@ -544,45 +553,6 @@ function TechBot() {
         <input value={text} onChange={e => setText(e.target.value)} onKeyDown={e => e.key === 'Enter' && send()} placeholder="Pergunte qualquer dúvida técnica..." />
         <button className="cta" onClick={send}>Perguntar</button>
       </div>
-    </div>
-  );
-}
-
-// ---------- Robô aprende ----------
-function BotLearns({ data, reload }) {
-  const cfg = data.botLearningConfig || {};
-  const [text, setText] = useState('');
-  const toggle = async (field) => { await api.saveBotLearningConfig({ [field]: cfg[field] ? 0 : 1 }); reload(); };
-  const add = async () => {
-    if (!text.trim()) return;
-    await api.addBotLearning({ learned_text: text, source: 'digitado pelo dono' });
-    setText(''); reload();
-  };
-  return (
-    <div>
-      <h3>Robô aprende — configuração interna</h3>
-      <p className="small">O bot aprende sozinho com as conversas. Aqui você configura e aprova o que ele aprendeu, se quiser.</p>
-      <div className="row">
-        <button onClick={() => toggle('learning_enabled')}>{cfg.learning_enabled ? 'Aprendizado ligado — tocar para desligar' : 'Aprendizado desligado — tocar para ligar'}</button>
-        <button onClick={() => toggle('learning_require_approval')}>{cfg.learning_require_approval ? 'Só usa depois da minha aprovação' : 'Usa sem precisar aprovar'}</button>
-      </div>
-      <h3>Bot aprendeu algo novo</h3>
-      {(data.botLearnings || []).length === 0 && <p className="small">Nada aprendido ainda.</p>}
-      {(data.botLearnings || []).map(l => (
-        <div key={l.id} className={`item ${l.status === 'pendente' ? 'learn-new' : ''}`}>
-          <div><strong>{l.status === 'pendente' ? '🤖 Bot aprendeu algo novo: ' : ''}</strong>{l.learned_text}<div className="small">De onde tirou: {l.source || ''} · Status: {l.status}</div></div>
-          <div className="row">
-            {l.status === 'pendente' && <>
-              <button className="cta" onClick={async () => { await api.decideBotLearning(l.id, 'aprovado'); reload(); }}>Aprovar</button>
-              <button onClick={async () => { await api.decideBotLearning(l.id, 'recusado'); reload(); }}>Não aprovar</button>
-            </>}
-            <DeleteBtn onDelete={async () => { await api.deleteBotLearning(l.id); reload(); }} />
-          </div>
-        </div>
-      ))}
-      <h3>Ensinar algo novo (teste)</h3>
-      <div className="row"><input placeholder="Ex.: quando o cliente pede para reservar, pedir um sinal" value={text} onChange={e => setText(e.target.value)} /></div>
-      <button onClick={add}>Registrar aprendizado</button>
     </div>
   );
 }
@@ -1256,8 +1226,140 @@ function SettingsWindow({ data, reload }) {
       <div className="row"><input type="password" placeholder="Senha atual para confirmar" value={delPass} onChange={e => setDelPass(e.target.value)} /><button className="danger" onClick={deleteAccount}>Cancelar e excluir minha conta (digite EXCLUIR na confirmação)</button></div>
       <p className="small">Para cancelar, confirme digitando EXCLUIR + a senha atual. Depois de cancelar, dá para criar uma conta principal nova.</p>
       <h3>Usuários</h3>
-      <p className="small">Só existe a conta principal. Não há criação de acesso de lojista neste pacote — a área do dono foi removida do protótipo (ver docs/LIMITES.md).</p>
+      <p className="small">Seu acesso foi liberado pela DK depois da compra confirmada. Para liberar outro robô, mudar seu plano ou redefinir sua senha, fale com a DK — o acesso de lojista é gerenciado na Área do dono.</p>
     </div>
+  );
+}
+
+// ---------- Área do dono (DK) — só role 'dono' ----------
+// Lista de lojistas com perfil, plano e robôs liberados. O dono atualiza o
+// perfil (salva na hora e reflete no CRM do lojista), cria/bloqueia o acesso
+// e redefine a senha, e ativa robôs para o lojista (o extra aumenta sozinho
+// a quantidade de robôs liberados dele). O lojista nunca vê esta tela.
+const BOT_MODULES = ['atendimento', 'agenda', 'fichas', 'catalogo', 'financeiro', 'disparo'];
+function OwnerPanel() {
+  const [summary, setSummary] = useState(null);
+  const [lojistas, setLojistas] = useState([]);
+  const [msg, setMsg] = useState('');
+  const [f, setF] = useState({ name: '', store_name: '', email: '', whatsapp: '', password: '', plan: 'teste', plan_price: 97, plan_phase: 'promo', bots_allowed: 1, purchase_confirmed: false });
+  const [saved, setSaved] = useState({});
+  const [botForm, setBotForm] = useState({});
+  const [tempPass, setTempPass] = useState({});
+
+  const load = async () => {
+    const sm = await api.ownerSummaryData();
+    if (sm && !sm.error) setSummary(sm);
+    const lj = await api.listLojistas();
+    if (lj && !lj.error) setLojistas(lj.lojistas || []);
+  };
+  useEffect(() => { load(); }, []);
+
+  const saveField = async (id, field, value) => {
+    const r = await api.updateLojista(id, { [field]: value });
+    if (r && r.error) { setMsg(r.error); return; }
+    setSaved(s => ({ ...s, [`${id}-${field}`]: 'Salvo ✓' }));
+    setTimeout(() => setSaved(s => ({ ...s, [`${id}-${field}`]: '' })), 2000);
+    setLojistas(ls => ls.map(l => (l.id === id ? { ...l, ...r.lojista } : l)));
+  };
+  const create = async () => {
+    if (!f.purchase_confirmed) { setMsg('Só crie o acesso depois da compra/mensalidade confirmada. Marque a confirmação de compra.'); return; }
+    const r = await api.createLojista(f);
+    if (r && r.error) { setMsg(r.error); return; }
+    setMsg(`Acesso criado para ${r.lojista.store_name || r.lojista.name} (${r.lojista.email}).`);
+    setF({ name: '', store_name: '', email: '', whatsapp: '', password: '', plan: 'teste', plan_price: 97, plan_phase: 'promo', bots_allowed: 1, purchase_confirmed: false });
+    load();
+  };
+  const toggleBlock = async (l) => {
+    const r = await api.blockLojista(l.id, l.access_blocked ? 0 : 1);
+    if (r && r.error) { setMsg(r.error); return; }
+    setMsg(r.lojista.access_blocked ? `Acesso de ${l.store_name || l.name} bloqueado.` : `Acesso de ${l.store_name || l.name} liberado.`);
+    load();
+  };
+  const resetPass = async (l) => {
+    const r = await api.resetLojistaPassword(l.id, {});
+    if (r && r.error) { setMsg(r.error); return; }
+    setTempPass(t => ({ ...t, [l.id]: r.temporary_password }));
+  };
+  const activateBot = async (l) => {
+    const bf = botForm[l.id] || {};
+    if (!bf.name || !bf.name.trim()) { setMsg('Dê um nome para o robô.'); return; }
+    const r = await api.activateBotForLojista(l.id, { name: bf.name.trim(), whatsapp_number: bf.whatsapp_number || null, purpose: bf.purpose || null, prompt: bf.prompt || null, modules: bf.modules || [] });
+    if (r && r.error) { setMsg(r.error); return; }
+    setMsg(`Robô "${r.bot.name}" ativado para ${l.store_name || l.name}. Robôs liberados agora: ${r.lojista.bots_allowed}.`);
+    setBotForm(b => ({ ...b, [l.id]: {} }));
+    load();
+  };
+  const toggleModule = (lojistaId, mod) => {
+    setBotForm(b => {
+      const cur = b[lojistaId] || {};
+      const mods = cur.modules || [];
+      return { ...b, [lojistaId]: { ...cur, modules: mods.includes(mod) ? mods.filter(m => m !== mod) : [...mods, mod] } };
+    });
+  };
+
+  return (
+    <main className="modules">
+      <h1>Área do dono — DK</h1>
+      <p className="small">Só você (dono) vê esta área. O lojista vê só o próprio CRM, nunca isto nem os dados de outro lojista.</p>
+      {summary && (
+        <div className="stats">
+          <div className="stat"><span>Lojistas</span><strong>{summary.total_lojistas}</strong><small>{summary.em_teste} em teste · {summary.ativos} ativos · {summary.cancelados} cancelados</small></div>
+          <div className="stat"><span>Receita mensal (ativos)</span><strong>{BRL(summary.receita_mensal_ativos)}</strong></div>
+          <div className="stat"><span>Robôs liberados</span><strong>{summary.total_bots_liberados}</strong></div>
+        </div>
+      )}
+      {msg && <p className="small">{msg}</p>}
+      <h2>Criar acesso de lojista</h2>
+      <p className="small">O acesso só é criado depois da compra/mensalidade confirmada. Sem cadastro livre.</p>
+      <div className="card">
+        <div className="row"><input placeholder="Nome do responsável" value={f.name} onChange={e => setF({ ...f, name: e.target.value })} /></div>
+        <div className="row"><input placeholder="Nome da loja" value={f.store_name} onChange={e => setF({ ...f, store_name: e.target.value })} /></div>
+        <div className="row"><input placeholder="E-mail do lojista" value={f.email} onChange={e => setF({ ...f, email: e.target.value })} /><input placeholder="WhatsApp (contato)" value={f.whatsapp} onChange={e => setF({ ...f, whatsapp: e.target.value })} /></div>
+        <div className="row"><input type="password" placeholder="Senha inicial do lojista" value={f.password} onChange={e => setF({ ...f, password: e.target.value })} /></div>
+        <div className="row">
+          <select value={f.plan} onChange={e => setF({ ...f, plan: e.target.value })}><option value="teste">Plano: teste</option><option value="ativo">Plano: ativo</option><option value="cancelado">Plano: cancelado</option></select>
+          <input type="number" placeholder="Mensalidade (R$)" value={f.plan_price} onChange={e => setF({ ...f, plan_price: e.target.value })} />
+          <select value={f.plan_phase} onChange={e => setF({ ...f, plan_phase: e.target.value })}><option value="promo">Fase: promo (R$ 97)</option><option value="regular">Fase: regular (R$ 197)</option></select>
+          <input type="number" min="1" placeholder="Robôs liberados" value={f.bots_allowed} onChange={e => setF({ ...f, bots_allowed: e.target.value })} />
+        </div>
+        <label className="item"><input type="checkbox" checked={f.purchase_confirmed} onChange={e => setF({ ...f, purchase_confirmed: e.target.checked })} /> Compra/mensalidade confirmada — liberar o acesso (obrigatório)</label>
+        <button className="cta" onClick={create}>Criar acesso do lojista</button>
+      </div>
+      <h2>Lojistas ({lojistas.length})</h2>
+      {lojistas.length === 0 && <p className="small">Nenhum lojista ainda. Crie o acesso acima depois da compra confirmada.</p>}
+      {lojistas.map(l => {
+        const bf = botForm[l.id] || {};
+        return (
+          <div key={l.id} className="card owner-card">
+            <h3>{l.store_name || '(sem nome da loja)'} — {l.name}</h3>
+            <p className="small">{l.email} · {l.whatsapp || 'sem WhatsApp'} · Plano: <strong>{l.plan}</strong> ({l.plan_phase === 'promo' ? 'R$ 97 — 3 primeiros meses' : 'R$ 197'}) · Mensalidade: {BRL(l.plan_price)} · Robôs liberados: <strong>{l.bots_released} de {l.bots_allowed}</strong> · {l.access_blocked ? '⛔ Acesso bloqueado' : 'Acesso liberado'}</p>
+            <div className="row"><input placeholder="Nome da loja" defaultValue={l.store_name || ''} onBlur={e => { if (e.target.value !== (l.store_name || '')) saveField(l.id, 'store_name', e.target.value); }} /><input placeholder="Responsável" defaultValue={l.name} onBlur={e => { if (e.target.value !== l.name) saveField(l.id, 'name', e.target.value); }} /></div>
+            <div className="row"><input placeholder="Contato (WhatsApp)" defaultValue={l.whatsapp || ''} onBlur={e => { if (e.target.value !== (l.whatsapp || '')) saveField(l.id, 'whatsapp', e.target.value); }} /><input placeholder="E-mail" defaultValue={l.email} onBlur={e => { if (e.target.value !== l.email) saveField(l.id, 'email', e.target.value); }} /></div>
+            <div className="row">
+              <select defaultValue={l.plan} onChange={e => saveField(l.id, 'plan', e.target.value)}><option value="teste">teste</option><option value="ativo">ativo</option><option value="cancelado">cancelado</option></select>
+              <select defaultValue={l.plan_phase} onChange={e => saveField(l.id, 'plan_phase', e.target.value)}><option value="promo">promo (R$ 97)</option><option value="regular">regular (R$ 197)</option></select>
+              <input type="number" placeholder="Mensalidade (R$)" defaultValue={l.plan_price} onBlur={e => { if (Number(e.target.value) !== Number(l.plan_price)) saveField(l.id, 'plan_price', Number(e.target.value)); }} />
+              <input type="number" min="1" placeholder="Robôs liberados" defaultValue={l.bots_allowed} onBlur={e => { if (Number(e.target.value) !== Number(l.bots_allowed)) saveField(l.id, 'bots_allowed', Number(e.target.value)); }} />
+            </div>
+            <p className="small">Os campos acima salvam sozinhos quando você sai do campo (ou muda o plano). {saved[`${l.id}-store_name`] || saved[`${l.id}-name`] || saved[`${l.id}-plan`] || saved[`${l.id}-plan_price`] || saved[`${l.id}-bots_allowed`] || ''}</p>
+            <div className="row">
+              <button onClick={() => toggleBlock(l)}>{l.access_blocked ? 'Liberar acesso' : 'Bloquear acesso'}</button>
+              <button onClick={() => resetPass(l)}>Redefinir senha</button>
+              <DeleteBtn label="🗑 Excluir lojista" onDelete={async () => { const r = await api.deleteLojista(l.id); if (r && r.error) setMsg(r.error); else { setMsg('Lojista excluído.'); load(); } }} />
+            </div>
+            {tempPass[l.id] && <p className="small">Senha nova de {l.store_name || l.name}: <strong>{tempPass[l.id]}</strong> — anote e passe ao lojista, ela não aparece de novo.</p>}
+            <h3>Ativar robô para este lojista</h3>
+            <p className="small">Ativar um robô extra aumenta sozinho os robôs liberados dele (de {l.bots_allowed} para {l.bots_allowed + 1}).</p>
+            <div className="row"><input placeholder="Nome do robô (ex.: Bot piercing)" value={bf.name || ''} onChange={e => setBotForm(b => ({ ...b, [l.id]: { ...bf, name: e.target.value } }))} /></div>
+            <div className="row"><input placeholder="WhatsApp do robô (número dedicado)" value={bf.whatsapp_number || ''} onChange={e => setBotForm(b => ({ ...b, [l.id]: { ...bf, whatsapp_number: e.target.value } }))} /></div>
+            <div className="row"><input placeholder="Para que serve? (ex.: só orçamento de piercing)" value={bf.purpose || ''} onChange={e => setBotForm(b => ({ ...b, [l.id]: { ...bf, purpose: e.target.value } }))} /></div>
+            <div className="row"><textarea placeholder="Texto de conversa do robô (prompt)" rows={2} value={bf.prompt || ''} onChange={e => setBotForm(b => ({ ...b, [l.id]: { ...bf, prompt: e.target.value } }))} /></div>
+            <div className="row"><span className="small">Módulos do robô:</span>{BOT_MODULES.map(m => <label key={m} className="chip"><input type="checkbox" checked={(bf.modules || []).includes(m)} onChange={() => toggleModule(l.id, m)} /> {m}</label>)}</div>
+            <button className="cta" onClick={() => activateBot(l)}>Ativar robô para este lojista</button>
+          </div>
+        );
+      })}
+    </main>
   );
 }
 
@@ -1289,7 +1391,7 @@ function MetaAdsTab({ meta, reload }) {
   return (
     <div>
       <h3>Conectar Meta Ads</h3>
-      <p className="small">Anúncio Click to WhatsApp → a pessoa chama no WhatsApp → o bot DK atende → venda fechada → o CRM avisa a Meta pela API de Conversões, para a Meta aprender qual anúncio vende.</p>
+      <p className="small">Anúncio Click to WhatsApp → a pessoa chama no WhatsApp → o bot DK atende → venda fechada → o CRM avisa a Meta pela API de Conversões, para a Meta saber qual anúncio vende.</p>
       <p className="small"><strong>Como funciona:</strong> 1) a pessoa clica no anúncio · 2) cai no WhatsApp e o bot atende na hora · 3) o bot passa o orçamento ou fecha a venda · 4) o CRM manda o evento para a Meta.</p>
       <p className="small"><strong>Eventos:</strong> Conversa iniciada · Orçamento pedido · Venda fechada (Purchase, com o valor).</p>
       <p className="small">⚠️ <strong>Conexão simulada neste pacote:</strong> sem o token real da Meta, os eventos só são registrados aqui. Para ligar de verdade: ID do Pixel no site + token da API de Conversões no servidor (ver README).</p>

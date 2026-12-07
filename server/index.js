@@ -1,13 +1,19 @@
-// Servidor — DK (só "DK", não "DK Ink")
+// Servidor — DK (só "DK", não "DK Ink") — pacote v3 (protótipo v33)
 // Node + Express + SQLite. Rotas espelham as ações do protótipo atual
 // (ver docs/FEATURES.md para o mapa completo ação → rota).
 //
 // LOGIN REAL: senha com hash PBKDF2-SHA256, sessão de 7 dias (só o hash do
-// token é guardado), UMA conta principal só. Sem token válido, o servidor
-// devolve só dados públicos — dados pessoais, de saúde, financeiros e da
-// loja ficam vazios. Não há área do dono nem Workshop neste pacote
-// (removidos do protótipo): não existe criar acesso de lojista, adicionar
-// robô para lojista nem configurar nicho — ver docs/LIMITES.md.
+// token é guardado). Dois papéis:
+//   - 'dono': a conta principal da DK. Só ela vê a Área do dono
+//     (GET/POST /api/owner/*) — lista de lojistas, perfil, plano, robôs
+//     liberados, criar/bloquear acesso e ativar robô para o lojista.
+//   - 'lojista': acesso criado PELO DONO depois da compra/mensalidade
+//     confirmada. Sem cadastro livre e sem acesso antes do pagamento.
+// Sem token válido, o servidor devolve só dados públicos — dados pessoais,
+// de saúde, financeiros e da loja ficam vazios. O lojista recebe SÓ os
+// dados com owner_id = o id dele (mais os dados de demonstração, com
+// owner_id NULL): nada do dono, nada de outro lojista — bloqueio no
+// servidor, não só na tela.
 // Saída para conta travada (SÓ PROTÓTIPO): POST /api/reset-main-account
 // digitando APAGAR apaga a conta principal e permite criar outra.
 require('dotenv').config();
@@ -35,6 +41,10 @@ function rows(sql, params = []) { return db.prepare(sql).all(...norm(params)); }
 function get(sql, params = []) { return db.prepare(sql).get(...norm(params)); }
 function run(sql, params = []) { return db.prepare(sql).run(...norm(params)); }
 
+// Fragmento de filtro por lojista: dados dele + demonstração (owner_id NULL).
+// Nunca devolve dado de outro lojista nem do dono.
+const owned = (user) => ({ where: `(owner_id IS NULL OR owner_id = ?)`, params: [user.id] });
+
 // ---------- autenticação ----------
 function hashPassword(password, salt) {
   return crypto.pbkdf2Sync(password, salt, 100000, 64, 'sha256').toString('hex');
@@ -49,11 +59,22 @@ function createSession(userId) {
     [userId, hashToken(token), expires]);
   return token;
 }
+// Perfil público do usuário (nunca devolve hash de senha, salt ou token).
+function publicUser(u) {
+  if (!u) return null;
+  return {
+    id: u.id, role: u.role, name: u.name, email: u.email, whatsapp: u.whatsapp,
+    store_name: u.store_name || null, plan: u.plan || null,
+    plan_price: u.plan_price, plan_phase: u.plan_phase || null,
+    bots_allowed: u.bots_allowed, access_blocked: u.access_blocked,
+    purchase_confirmed: u.purchase_confirmed,
+  };
+}
 function getUserFromToken(token) {
   if (!token) return null;
   const s = get(`SELECT * FROM auth_sessions WHERE token_hash = ? AND expires_at > datetime('now')`, [hashToken(token)]);
   if (!s) return null;
-  return get('SELECT id, role, name, email, whatsapp FROM users WHERE id = ?', [s.user_id]);
+  return get('SELECT * FROM users WHERE id = ?', [s.user_id]);
 }
 function authToken(req) {
   const h = req.headers.authorization || '';
@@ -66,18 +87,26 @@ function requireAuth(req, res, next) {
   req.user = user;
   next();
 }
+// Só o dono da DK (Derick) entra nas rotas /api/owner/*.
+function requireOwner(req, res, next) {
+  const user = getUserFromToken(authToken(req));
+  if (!user) return res.status(401).json({ ok: false, error: 'Faça login para continuar.' });
+  if (user.role !== 'dono') return res.status(403).json({ ok: false, error: 'Só o dono da DK vê esta área.' });
+  req.user = user;
+  next();
+}
 function publicOverview() {
   const settings = get('SELECT * FROM settings WHERE id = 1');
-  return { settings, clients: [], orders: [], appointments: [], charges: [], catalog: [], portfolio: [], bots: [], pending: [], followups: [], financial: [], anamnesis: [], minorForms: [], subscriptions: [], remindersLog: [], metaAds: { config: metaAdsConfigPublic(), events: [], salesFromAds: 0, salesTotal: 0 }, broadcasts: { campaigns: [], templateTypes: broadcast.TEMPLATE_TYPES, rules: broadcast.RULES }, botLearnings: [], tattooArts: [], professionals: [], leads: [], quotes: [], automationConfig: null, appointmentEvents: [] };
+  return { settings, clients: [], orders: [], appointments: [], charges: [], catalog: [], portfolio: [], bots: [], pending: [], followups: [], financial: [], anamnesis: [], minorForms: [], subscriptions: [], remindersLog: [], metaAds: { config: metaAdsConfigPublic(), events: [], salesFromAds: 0, salesTotal: 0 }, broadcasts: { campaigns: [], templateTypes: broadcast.TEMPLATE_TYPES, rules: broadcast.RULES }, tattooArts: [], professionals: [], leads: [], quotes: [], automationConfig: null, appointmentEvents: [] };
 }
 
 // ---------- saúde / visão geral ----------
-app.get('/api/health', (req, res) => res.json({ ok: true, service: 'dk', version: '2.0.0' }));
+app.get('/api/health', (req, res) => res.json({ ok: true, service: 'dk', version: '3.0.0' }));
 
 app.get('/api/auth-state', (req, res) => {
   const owner = get(`SELECT id, role, name, email FROM users WHERE role = 'dono' ORDER BY id LIMIT 1`);
   const user = getUserFromToken(authToken(req) || req.query.token);
-  res.json({ has_owner: !!owner, user: user || null });
+  res.json({ has_owner: !!owner, user: publicUser(user) });
 });
 
 // Criar a ÚNICA conta principal (primeiro acesso). Depois que ela existe,
@@ -100,8 +129,11 @@ app.post('/api/login', (req, res) => {
   if (!user || !user.password_hash || hashPassword(password || '', user.salt) !== user.password_hash) {
     return res.status(401).json({ ok: false, error: 'E-mail ou senha incorretos.' });
   }
+  if (user.access_blocked) {
+    return res.status(403).json({ ok: false, error: 'Acesso bloqueado pela DK. Fale com a DK para liberar de novo.' });
+  }
   const token = createSession(user.id);
-  res.json({ ok: true, token, user: { id: user.id, role: user.role, name: user.name, email: user.email } });
+  res.json({ ok: true, token, user: publicUser(user) });
 });
 
 app.post('/api/logout', (req, res) => {
@@ -198,46 +230,182 @@ app.post('/api/delete-my-account', requireAuth, (req, res) => {
   res.json({ ok: true, deleted: true });
 });
 
+// ---------- Área do dono (DK) — só role 'dono' ----------
+// Lista de lojistas: perfil, plano e robôs liberados. O lojista NUNCA vê
+// esta rota (403) e não recebe dado de outro lojista.
+function lojistaPublic(u) {
+  if (!u) return null;
+  const bots = get(`SELECT COUNT(*) n FROM bots WHERE owner_id = ?`, [u.id]).n;
+  return {
+    id: u.id, name: u.name, email: u.email, whatsapp: u.whatsapp,
+    store_name: u.store_name, plan: u.plan, plan_price: u.plan_price,
+    plan_phase: u.plan_phase, bots_allowed: u.bots_allowed,
+    bots_released: bots, access_blocked: u.access_blocked,
+    purchase_confirmed: u.purchase_confirmed, created_at: u.created_at,
+  };
+}
+function ownerSummaryData() {
+  const all = rows(`SELECT plan, plan_price FROM users WHERE role = 'lojista'`);
+  const ativos = all.filter(u => u.plan === 'ativo');
+  return {
+    total_lojistas: all.length,
+    em_teste: all.filter(u => u.plan === 'teste').length,
+    ativos: ativos.length,
+    cancelados: all.filter(u => u.plan === 'cancelado').length,
+    receita_mensal_ativos: ativos.reduce((s, u) => s + Number(u.plan_price || 0), 0),
+    total_bots_liberados: get(`SELECT COALESCE(SUM(bots_allowed), 0) n FROM users WHERE role = 'lojista'`).n,
+  };
+}
+app.get('/api/owner/summary', requireOwner, (req, res) => res.json({ ok: true, ...ownerSummaryData() }));
+app.get('/api/owner/lojistas', requireOwner, (req, res) => {
+  res.json({ ok: true, lojistas: rows(`SELECT * FROM users WHERE role = 'lojista' ORDER BY id DESC`).map(lojistaPublic) });
+});
+// Criar acesso de lojista — SÓ com a compra/mensalidade confirmada.
+// Sem cadastro livre: quem compra sem pagar não ganha login.
+app.post('/api/owner/lojistas', requireOwner, (req, res) => {
+  const { name, store_name, email, whatsapp, password, plan, plan_price, plan_phase, bots_allowed, purchase_confirmed } = req.body || {};
+  if (!purchase_confirmed) {
+    return res.status(400).json({ ok: false, error: 'Só crie o acesso depois da compra/mensalidade confirmada. Marque a confirmação de compra para liberar.' });
+  }
+  if (!name || !email || !password || password.length < 6) {
+    return res.status(400).json({ ok: false, error: 'Informe nome do responsável, e-mail e uma senha com pelo menos 6 caracteres.' });
+  }
+  const existing = get('SELECT id FROM users WHERE email = ?', [String(email).toLowerCase().trim()]);
+  if (existing) return res.status(400).json({ ok: false, error: 'Já existe uma conta com este e-mail.' });
+  const salt = crypto.randomBytes(16).toString('hex');
+  const info = run(`INSERT INTO users (role, name, store_name, email, whatsapp, password_hash, salt, plan, plan_price, plan_phase, bots_allowed, purchase_confirmed)
+    VALUES ('lojista', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`,
+    [name, store_name || null, String(email).toLowerCase().trim(), whatsapp || null, hashPassword(password, salt), salt,
+     ['teste', 'ativo', 'cancelado'].includes(plan) ? plan : 'teste',
+     Number(plan_price || 97), ['promo', 'regular'].includes(plan_phase) ? plan_phase : 'promo',
+     Math.max(1, Number(bots_allowed || 1))]);
+  res.json({ ok: true, lojista: lojistaPublic(get('SELECT * FROM users WHERE id = ?', [info.lastInsertRowid])) });
+});
+// Atualizar o perfil do lojista — salva na hora e reflete no CRM dele.
+app.put('/api/owner/lojistas/:id', requireOwner, (req, res) => {
+  const target = get(`SELECT * FROM users WHERE id = ? AND role = 'lojista'`, [req.params.id]);
+  if (!target) return res.status(404).json({ ok: false, error: 'Lojista não encontrado.' });
+  const fields = ['name', 'store_name', 'email', 'whatsapp', 'plan', 'plan_price', 'plan_phase', 'bots_allowed'];
+  const cols = fields.filter(f => req.body[f] !== undefined);
+  if (req.body.plan !== undefined && !['teste', 'ativo', 'cancelado'].includes(req.body.plan)) {
+    return res.status(400).json({ ok: false, error: 'Plano inválido. Use teste, ativo ou cancelado.' });
+  }
+  if (req.body.plan_phase !== undefined && !['promo', 'regular'].includes(req.body.plan_phase)) {
+    return res.status(400).json({ ok: false, error: 'Fase inválida. Use promo ou regular.' });
+  }
+  if (cols.length) {
+    run(`UPDATE users SET ${cols.map(c => `${c} = ?`).join(', ')} WHERE id = ?`,
+      [...cols.map(c => (c === 'email' ? String(req.body[c]).toLowerCase().trim() : req.body[c])), req.params.id]);
+  }
+  res.json({ ok: true, lojista: lojistaPublic(get('SELECT * FROM users WHERE id = ?', [req.params.id])) });
+});
+// Bloquear / desbloquear o acesso do lojista.
+app.post('/api/owner/lojistas/:id/block', requireOwner, (req, res) => {
+  const target = get(`SELECT * FROM users WHERE id = ? AND role = 'lojista'`, [req.params.id]);
+  if (!target) return res.status(404).json({ ok: false, error: 'Lojista não encontrado.' });
+  const blocked = req.body.blocked ? 1 : 0;
+  run(`UPDATE users SET access_blocked = ? WHERE id = ?`, [blocked, req.params.id]);
+  if (blocked) run(`DELETE FROM auth_sessions WHERE user_id = ?`, [req.params.id]);
+  res.json({ ok: true, lojista: lojistaPublic(get('SELECT * FROM users WHERE id = ?', [req.params.id])) });
+});
+// Redefinir a senha do lojista (o dono define; devolve a senha UMA vez aqui).
+app.post('/api/owner/lojistas/:id/reset-password', requireOwner, (req, res) => {
+  const target = get(`SELECT * FROM users WHERE id = ? AND role = 'lojista'`, [req.params.id]);
+  if (!target) return res.status(404).json({ ok: false, error: 'Lojista não encontrado.' });
+  const newPass = req.body.new_password && String(req.body.new_password).length >= 6
+    ? String(req.body.new_password)
+    : crypto.randomBytes(4).toString('hex');
+  const salt = crypto.randomBytes(16).toString('hex');
+  run(`UPDATE users SET password_hash = ?, salt = ? WHERE id = ?`, [hashPassword(newPass, salt), salt, req.params.id]);
+  run(`DELETE FROM auth_sessions WHERE user_id = ?`, [req.params.id]);
+  res.json({ ok: true, temporary_password: newPass, note: 'Senha redefinida. Anote e passe ao lojista — ela não aparece de novo. O lojista pode trocar a senha em Minha conta.' });
+});
+// Ativar um robô para o lojista (inclusive robô extra). Ativar o extra
+// aumenta sozinho a quantidade de robôs liberados dele (bots_allowed + 1).
+app.post('/api/owner/lojistas/:id/bots', requireOwner, (req, res) => {
+  const target = get(`SELECT * FROM users WHERE id = ? AND role = 'lojista'`, [req.params.id]);
+  if (!target) return res.status(404).json({ ok: false, error: 'Lojista não encontrado.' });
+  const { name, whatsapp_number, purpose, prompt, niche, modules } = req.body || {};
+  if (!name || !String(name).trim()) return res.status(400).json({ ok: false, error: 'Dê um nome para o robô (ex.: Bot piercing).' });
+  const mods = Array.isArray(modules) ? modules : [];
+  const info = run(`INSERT INTO bots (owner_id, name, purpose, prompt, niche, modules, whatsapp_number, enabled, status, followup_hours, followup_message)
+    VALUES (?, ?, ?, ?, ?, ?, ?, 0, 'parado', 4, 'Oi {nome}! Você falou com a gente e não voltou. Ainda quer o orçamento? Posso te ajudar agora.')`,
+    [target.id, String(name).trim(), purpose || null, prompt || null, niche || null,
+     mods.length ? JSON.stringify(mods) : null, whatsapp_number || null]);
+  run(`UPDATE users SET bots_allowed = bots_allowed + 1 WHERE id = ?`, [target.id]);
+  const updated = get('SELECT * FROM users WHERE id = ?', [target.id]);
+  res.json({ ok: true, bot: get('SELECT * FROM bots WHERE id = ?', [info.lastInsertRowid]), lojista: lojistaPublic(updated) });
+});
+// Excluir lojista (acesso e perfil; os dados dele deixam de aparecer).
+app.delete('/api/owner/lojistas/:id', requireOwner, (req, res) => {
+  const target = get(`SELECT * FROM users WHERE id = ? AND role = 'lojista'`, [req.params.id]);
+  if (!target) return res.status(404).json({ ok: false, error: 'Lojista não encontrado.' });
+  run(`DELETE FROM auth_sessions WHERE user_id = ?`, [req.params.id]);
+  run(`DELETE FROM password_reset_tokens WHERE user_id = ?`, [req.params.id]);
+  run(`DELETE FROM users WHERE id = ?`, [req.params.id]);
+  res.json({ ok: true });
+});
+
 // ---------- visão geral (bloqueada sem login) ----------
+// Lojista: só os dados dele (+ demonstração). Dono: Área do dono — o CRM
+// fica vazio para ele, porque o dono não é lojista e não vê dado de lojista
+// por aqui; os lojistas estão em /api/owner/lojistas.
 app.get('/api/overview', (req, res) => {
   const token = (req.headers.authorization || '').replace('Bearer ', '') || req.query.token;
   const user = getUserFromToken(token);
   if (!user) return res.json(publicOverview());
   const settings = get('SELECT * FROM settings WHERE id = 1');
-  const appointments = rows('SELECT a.*, p.name AS professional_name FROM appointments a LEFT JOIN professionals p ON p.id = a.professional_id ORDER BY a.date, a.time');
+  if (user.role === 'dono') {
+    return res.json({ ...publicOverview(), settings, is_owner: true, ownerSummary: ownerSummaryData() });
+  }
+  const sc = owned(user);
+  const myAppts = rows(`SELECT a.*, p.name AS professional_name FROM appointments a LEFT JOIN professionals p ON p.id = a.professional_id WHERE (a.owner_id IS NULL OR a.owner_id = ?) ORDER BY a.date, a.time`, [user.id]);
+  const apptIds = myAppts.map(a => a.id);
+  const myBots = rows(`SELECT * FROM bots WHERE ${sc.where} ORDER BY id`, sc.params);
+  const ownBots = get(`SELECT COUNT(*) n FROM bots WHERE owner_id = ?`, [user.id]).n;
   res.json({
     settings,
-    clients: rows('SELECT * FROM clients ORDER BY id DESC'),
-    leads: rows('SELECT * FROM leads ORDER BY id DESC'),
-    quotes: rows('SELECT * FROM quotes ORDER BY id DESC'),
-    orders: rows('SELECT * FROM orders ORDER BY id DESC'),
-    appointments,
-    appointmentEvents: rows('SELECT * FROM appointment_events ORDER BY id DESC LIMIT 200'),
-    professionals: rows('SELECT * FROM professionals ORDER BY id'),
-    charges: rows('SELECT * FROM charges ORDER BY due_date'),
-    catalog: rows('SELECT * FROM catalog_products ORDER BY id DESC'),
-    portfolio: rows('SELECT * FROM portfolio_items ORDER BY id DESC'),
-    bots: rows('SELECT * FROM bots ORDER BY id'),
-    botLearnings: rows('SELECT * FROM bot_learnings ORDER BY id DESC'),
-    botLearningConfig: get('SELECT * FROM bot_learning_config WHERE id = 1'),
+    is_owner: false,
+    profile: {
+      store_name: user.store_name, plan: user.plan, plan_price: user.plan_price,
+      plan_phase: user.plan_phase, bots_allowed: user.bots_allowed,
+    },
+    // Selo do CRM: "Robôs liberados pela DK pra você: X de Y"
+    myBots: { released: ownBots, allowed: user.bots_allowed || 1 },
+    clients: rows(`SELECT * FROM clients WHERE ${sc.where} ORDER BY id DESC`, sc.params),
+    leads: rows(`SELECT * FROM leads WHERE ${sc.where} ORDER BY id DESC`, sc.params),
+    quotes: rows(`SELECT * FROM quotes WHERE ${sc.where} ORDER BY id DESC`, sc.params),
+    orders: rows(`SELECT * FROM orders WHERE ${sc.where} ORDER BY id DESC`, sc.params),
+    appointments: myAppts,
+    appointmentEvents: apptIds.length
+      ? rows(`SELECT * FROM appointment_events WHERE appointment_id IN (${apptIds.map(() => '?').join(',')}) ORDER BY id DESC LIMIT 200`, apptIds)
+      : [],
+    professionals: rows(`SELECT * FROM professionals WHERE ${sc.where} ORDER BY id`, sc.params),
+    charges: rows(`SELECT * FROM charges WHERE ${sc.where} ORDER BY due_date`, sc.params),
+    catalog: rows(`SELECT * FROM catalog_products WHERE ${sc.where} ORDER BY id DESC`, sc.params),
+    portfolio: rows(`SELECT * FROM portfolio_items WHERE ${sc.where} ORDER BY id DESC`, sc.params),
+    bots: myBots,
     tattooArts: rows('SELECT * FROM tattoo_arts ORDER BY id DESC'),
-    pending: rows("SELECT * FROM pending_replies WHERE status = 'pendente' ORDER BY waited_since"),
-    followups: rows('SELECT * FROM followups ORDER BY id DESC'),
-    financial: rows('SELECT * FROM financial_entries ORDER BY date DESC, id DESC'),
-    anamnesis: rows('SELECT * FROM anamnesis ORDER BY id DESC'),
-    minorForms: rows('SELECT * FROM minor_forms ORDER BY id DESC'),
-    subscriptions: rows('SELECT * FROM subscriptions ORDER BY id DESC'),
-    remindersLog: rows('SELECT * FROM reminders_log ORDER BY id DESC LIMIT 50'),
+    pending: rows(`SELECT * FROM pending_replies WHERE status = 'pendente' AND ${sc.where} ORDER BY waited_since`, sc.params),
+    followups: rows(`SELECT * FROM followups WHERE ${sc.where} ORDER BY id DESC`, sc.params),
+    financial: rows(`SELECT * FROM financial_entries WHERE ${sc.where} ORDER BY date DESC, id DESC`, sc.params),
+    anamnesis: rows(`SELECT * FROM anamnesis WHERE ${sc.where} ORDER BY id DESC`, sc.params),
+    minorForms: rows(`SELECT * FROM minor_forms WHERE ${sc.where} ORDER BY id DESC`, sc.params),
+    subscriptions: rows(`SELECT * FROM subscriptions WHERE ${sc.where} ORDER BY id DESC`, sc.params),
+    remindersLog: rows(`SELECT * FROM reminders_log WHERE ${sc.where} ORDER BY id DESC LIMIT 50`, sc.params),
     automationConfig: get('SELECT * FROM automation_config WHERE id = 1'),
     reminderConfig: get('SELECT * FROM reminder_config WHERE id = 1'),
     paymentConfig: (() => { const c = get('SELECT id, provider, pix_key, account_holder FROM payment_config WHERE id = 1'); return c || {}; })(),
-    metaAds: metaAdsOverview(),
-    broadcasts: broadcastOverview(),
+    metaAds: metaAdsOverview(user),
+    broadcasts: broadcastOverview(user),
   });
 });
 
-function broadcastOverview() {
-  const campaigns = rows('SELECT * FROM broadcast_campaigns ORDER BY id DESC').map(c => ({
+function broadcastOverview(user) {
+  const sc = user ? owned(user) : null;
+  const campaigns = (sc
+    ? rows(`SELECT * FROM broadcast_campaigns WHERE ${sc.where} ORDER BY id DESC`, sc.params)
+    : rows('SELECT * FROM broadcast_campaigns ORDER BY id DESC')).map(c => ({
     ...c,
     recipients: rows('SELECT id, client_name, whatsapp, status FROM broadcast_recipients WHERE campaign_id = ? ORDER BY id', [c.id]),
   }));
@@ -249,9 +417,14 @@ function metaAdsConfigPublic() {
   return c || { business_account: null, pixel_id: null, token_set: 0, connected: 0 };
 }
 
-function metaAdsOverview() {
-  const events = rows('SELECT id, client_name, event_name, event_label, value, currency, ad_name, source, status, sent_at, created_at FROM meta_ads_events ORDER BY id DESC');
-  const sales = get(`SELECT COUNT(*) n, COALESCE(SUM(value), 0) total FROM meta_ads_events WHERE event_name = 'venda_fechada'`);
+function metaAdsOverview(user) {
+  const sc = user ? owned(user) : null;
+  const events = sc
+    ? rows(`SELECT id, client_name, event_name, event_label, value, currency, ad_name, source, status, sent_at, created_at FROM meta_ads_events WHERE ${sc.where} ORDER BY id DESC`, sc.params)
+    : rows('SELECT id, client_name, event_name, event_label, value, currency, ad_name, source, status, sent_at, created_at FROM meta_ads_events ORDER BY id DESC');
+  const sales = sc
+    ? get(`SELECT COUNT(*) n, COALESCE(SUM(value), 0) total FROM meta_ads_events WHERE event_name = 'venda_fechada' AND ${sc.where}`, sc.params)
+    : get(`SELECT COUNT(*) n, COALESCE(SUM(value), 0) total FROM meta_ads_events WHERE event_name = 'venda_fechada'`);
   return { config: metaAdsConfigPublic(), events, salesFromAds: sales.n, salesTotal: sales.total };
 }
 
@@ -266,9 +439,8 @@ app.post('/api/settings', requireAuth, (req, res) => {
 });
 
 // ---------- bot de atendimento (IA Comercial) ----------
-// O bot aprende sozinho: o que foi aprovado em "Robô aprende" entra no
-// prompt da conversa. O catálogo é filtrado pelo local: pediu trágus, manda
-// só trágus — nunca boca. Preço final sempre com desconto aplicado.
+// O catálogo é filtrado pelo local: pediu trágus, manda só trágus — nunca
+// boca. Preço final sempre com desconto aplicado.
 function finalPrice(p) {
   const price = Number(p.price || 0);
   const d = Math.min(100, Math.max(0, Number(p.discount_percent || 0)));
@@ -304,22 +476,12 @@ app.post('/api/bot-reply', async (req, res) => {
   } else if (area) {
     products = rows('SELECT * FROM catalog_products WHERE available = 1 AND (bot_id IS NULL OR bot_id = ?)', [bot_id || null]);
   }
-  const learnings = rows(`SELECT * FROM bot_learnings WHERE status = 'aprovado'`);
-  const cfg = get('SELECT * FROM bot_learning_config WHERE id = 1');
   const out = await aiReply({
     text: image_description ? `Foto enviada: ${image_description}. Mensagem: ${text || ''}` : text,
     area, bot, products,
-    learnings: cfg && cfg.learning_enabled ? learnings : [],
   });
-  // Aprendizado por regras (sem chave de IA): o aprendizado aprovado sobre
-  // o sinal para reservar entra na resposta quando o cliente fala em reservar.
-  let reply = out.reply;
-  if (out.source === 'regras' && /reserv/.test(t)) {
-    const sinal = learnings.find(l => /sinal/i.test(l.learned_text));
-    if (sinal) reply += `\n${sinal.learned_text}`;
-  }
   const productsOut = products.map(p => ({ ...p, ...finalPrice(p) }));
-  res.json({ ...out, reply, products: productsOut, generated_art: null, bot: bot ? bot.name : 'Bot principal' });
+  res.json({ ...out, reply: out.reply, products: productsOut, generated_art: null, bot: bot ? bot.name : 'Bot principal' });
 });
 
 // ---------- bot técnico (módulo próprio dentro de Atendimento) ----------
@@ -332,33 +494,6 @@ app.post('/api/tech-bot-reply', requireAuth, async (req, res) => {
     products: [],
   });
   res.json(out);
-});
-
-// ---------- robô aprende ----------
-app.post('/api/bot-learnings', requireAuth, (req, res) => {
-  const { bot_id, learned_text, source } = req.body || {};
-  if (!learned_text || !String(learned_text).trim()) return res.status(400).json({ ok: false, error: 'Escreva o que o bot aprendeu.' });
-  const cfg = get('SELECT * FROM bot_learning_config WHERE id = 1');
-  const status = cfg && cfg.learning_require_approval ? 'pendente' : 'aprovado';
-  const info = run(`INSERT INTO bot_learnings (bot_id, learned_text, source, status) VALUES (?, ?, ?, ?)`,
-    [bot_id || null, String(learned_text).trim(), source || 'digitado pelo dono', status]);
-  res.json(get('SELECT * FROM bot_learnings WHERE id = ?', [info.lastInsertRowid]));
-});
-app.post('/api/bot-learnings/:id/decide', requireAuth, (req, res) => {
-  const { decision } = req.body || {};
-  if (!['aprovado', 'recusado'].includes(decision)) return res.status(400).json({ ok: false, error: 'Decisão inválida. Use aprovado ou recusado.' });
-  run(`UPDATE bot_learnings SET status = ? WHERE id = ?`, [decision, req.params.id]);
-  res.json(get('SELECT * FROM bot_learnings WHERE id = ?', [req.params.id]));
-});
-app.delete('/api/bot-learnings/:id', requireAuth, (req, res) => {
-  run(`DELETE FROM bot_learnings WHERE id = ?`, [req.params.id]);
-  res.json({ ok: true });
-});
-app.post('/api/bot-learning-config', requireAuth, (req, res) => {
-  const { learning_enabled, learning_require_approval } = req.body || {};
-  run(`UPDATE bot_learning_config SET learning_enabled = COALESCE(?, learning_enabled), learning_require_approval = COALESCE(?, learning_require_approval) WHERE id = 1`,
-    [learning_enabled === undefined ? null : (learning_enabled ? 1 : 0), learning_require_approval === undefined ? null : (learning_require_approval ? 1 : 0)]);
-  res.json(get('SELECT * FROM bot_learning_config WHERE id = 1'));
 });
 
 // ---------- arte com IA ----------
@@ -376,21 +511,45 @@ app.delete('/api/tattoo-arts/:id', requireAuth, (req, res) => {
 });
 
 // ---------- clientes / leads / orçamentos / pedidos / agenda / cobrança ----------
+// CRUD com isolamento por lojista: o dono não edita o CRM de lojista por
+// aqui (usa a Área do dono); o lojista só cria, edita e apaga dado dele
+// (ou de demonstração, owner_id NULL). O owner_id vem do token, nunca do
+// corpo da requisição.
 function crud(table, fields, auth = true) {
   const mw = auth ? requireAuth : (req, res, next) => next();
   app.post(`/api/${table}`, mw, (req, res) => {
-    const cols = fields.filter(f => req.body[f] !== undefined);
-    const placeholders = cols.map(() => '?').join(',');
-    const info = run(`INSERT INTO ${table} (${cols.join(',')}) VALUES (${placeholders})`, cols.map(c => req.body[c]));
+    if (req.user && req.user.role === 'dono') {
+      return res.status(403).json({ ok: false, error: 'O dono não edita o CRM de lojista por aqui. Use a Área do dono.' });
+    }
+    const cols = fields.filter(f => f !== 'owner_id' && req.body[f] !== undefined);
+    const allCols = fields.includes('owner_id') ? ['owner_id', ...cols] : cols;
+    const allVals = fields.includes('owner_id') ? [req.user ? req.user.id : null, ...cols.map(c => req.body[c])] : cols.map(c => req.body[c]);
+    const info = run(`INSERT INTO ${table} (${allCols.join(',')}) VALUES (${allCols.map(() => '?').join(',')})`, allVals);
     res.json(get(`SELECT * FROM ${table} WHERE id = ?`, [info.lastInsertRowid]));
   });
   app.put(`/api/${table}/:id`, mw, (req, res) => {
-    const cols = fields.filter(f => req.body[f] !== undefined);
+    if (req.user && req.user.role === 'dono') {
+      return res.status(403).json({ ok: false, error: 'O dono não edita o CRM de lojista por aqui. Use a Área do dono.' });
+    }
+    const row = get(`SELECT * FROM ${table} WHERE id = ?`, [req.params.id]);
+    if (!row) return res.status(404).json({ ok: false, error: 'Registro não encontrado.' });
+    if (row.owner_id !== null && row.owner_id !== undefined && req.user && row.owner_id !== req.user.id) {
+      return res.status(403).json({ ok: false, error: 'Este dado é de outro lojista.' });
+    }
+    const cols = fields.filter(f => f !== 'owner_id' && req.body[f] !== undefined);
     if (!cols.length) return res.json(get(`SELECT * FROM ${table} WHERE id = ?`, [req.params.id]));
     run(`UPDATE ${table} SET ${cols.map(c => `${c} = ?`).join(', ')} WHERE id = ?`, [...cols.map(c => req.body[c]), req.params.id]);
     res.json(get(`SELECT * FROM ${table} WHERE id = ?`, [req.params.id]));
   });
   app.delete(`/api/${table}/:id`, mw, (req, res) => {
+    if (req.user && req.user.role === 'dono') {
+      return res.status(403).json({ ok: false, error: 'O dono não edita o CRM de lojista por aqui. Use a Área do dono.' });
+    }
+    const row = get(`SELECT * FROM ${table} WHERE id = ?`, [req.params.id]);
+    if (!row) return res.status(404).json({ ok: false, error: 'Registro não encontrado.' });
+    if (row.owner_id !== null && row.owner_id !== undefined && req.user && row.owner_id !== req.user.id) {
+      return res.status(403).json({ ok: false, error: 'Este dado é de outro lojista.' });
+    }
     run(`DELETE FROM ${table} WHERE id = ?`, [req.params.id]);
     res.json({ ok: true });
   });
@@ -409,27 +568,37 @@ crud('followups', ['owner_id', 'bot_id', 'client_name', 'whatsapp', 'context', '
 
 // Agenda: criar registra o evento "criado" no histórico.
 app.post('/api/appointments', requireAuth, (req, res) => {
-  const { owner_id, client_id, client_name, phone, service, professional_id, date, time, notes } = req.body || {};
+  if (req.user.role === 'dono') return res.status(403).json({ ok: false, error: 'O dono não agenda no CRM de lojista. Use a Área do dono.' });
+  const { client_id, client_name, phone, service, professional_id, date, time, notes } = req.body || {};
   if (!client_name || !date || !time) return res.status(400).json({ ok: false, error: 'Informe cliente, data e horário.' });
   const info = run(`INSERT INTO appointments (owner_id, client_id, client_name, phone, service, professional_id, date, time, notes)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    [owner_id || null, client_id || null, client_name, phone || null, service || null, professional_id || null, date, time, notes || null]);
+    [req.user.id, client_id || null, client_name, phone || null, service || null, professional_id || null, date, time, notes || null]);
   scheduling.logEvent(info.lastInsertRowid, 'criado', `Agendamento criado para ${date} ${time}.`);
   res.json(get('SELECT * FROM appointments WHERE id = ?', [info.lastInsertRowid]));
 });
 app.put('/api/appointments/:id', requireAuth, (req, res) => {
+  const row = get(`SELECT * FROM appointments WHERE id = ?`, [req.params.id]);
+  if (!row) return res.status(404).json({ ok: false, error: 'Agendamento não encontrado.' });
+  if (row.owner_id !== null && row.owner_id !== req.user.id) return res.status(403).json({ ok: false, error: 'Este agendamento é de outro lojista.' });
   const fields = ['client_id', 'client_name', 'phone', 'service', 'professional_id', 'date', 'time', 'notes', 'status'];
   const cols = fields.filter(f => req.body[f] !== undefined);
   if (cols.length) run(`UPDATE appointments SET ${cols.map(c => `${c} = ?`).join(', ')} WHERE id = ?`, [...cols.map(c => req.body[c]), req.params.id]);
   res.json(get('SELECT * FROM appointments WHERE id = ?', [req.params.id]));
 });
 app.delete('/api/appointments/:id', requireAuth, (req, res) => {
+  const row = get(`SELECT * FROM appointments WHERE id = ?`, [req.params.id]);
+  if (!row) return res.status(404).json({ ok: false, error: 'Agendamento não encontrado.' });
+  if (row.owner_id !== null && row.owner_id !== req.user.id) return res.status(403).json({ ok: false, error: 'Este agendamento é de outro lojista.' });
   run(`DELETE FROM appointment_events WHERE appointment_id = ?`, [req.params.id]);
   run(`DELETE FROM appointments WHERE id = ?`, [req.params.id]);
   res.json({ ok: true });
 });
 // Status de confirmação (admin) + resposta do cliente (botões ou texto).
 app.post('/api/appointments/:id/confirm-status', requireAuth, (req, res) => {
+  const row = get(`SELECT * FROM appointments WHERE id = ?`, [req.params.id]);
+  if (!row) return res.status(404).json({ ok: false, error: 'Agendamento não encontrado.' });
+  if (row.owner_id !== null && row.owner_id !== req.user.id) return res.status(403).json({ ok: false, error: 'Este agendamento é de outro lojista.' });
   const { confirm_status } = req.body || {};
   if (!scheduling.CONFIRM_STATUSES.includes(confirm_status)) return res.status(400).json({ ok: false, error: 'Status inválido.' });
   run(`UPDATE appointments SET confirm_status = ?, status = ? WHERE id = ?`,
@@ -438,6 +607,9 @@ app.post('/api/appointments/:id/confirm-status', requireAuth, (req, res) => {
   res.json(get('SELECT * FROM appointments WHERE id = ?', [req.params.id]));
 });
 app.post('/api/appointments/:id/respond', requireAuth, (req, res) => {
+  const row = get(`SELECT * FROM appointments WHERE id = ?`, [req.params.id]);
+  if (!row) return res.status(404).json({ ok: false, error: 'Agendamento não encontrado.' });
+  if (row.owner_id !== null && row.owner_id !== req.user.id) return res.status(403).json({ ok: false, error: 'Este agendamento é de outro lojista.' });
   const out = scheduling.respondAppointment({ appointment_id: Number(req.params.id), response: req.body.response, new_date: req.body.new_date, new_time: req.body.new_time });
   if (!out.ok) return res.status(400).json(out);
   res.json({ ...out, appointment: get('SELECT * FROM appointments WHERE id = ?', [req.params.id]) });
@@ -457,8 +629,30 @@ app.post('/api/automation-config', requireAuth, (req, res) => {
 app.post('/api/scheduling/run', requireAuth, async (req, res) => res.json(await scheduling.runOnce()));
 
 // ---------- bots ----------
-crud('bots', ['owner_id', 'name', 'purpose', 'prompt', 'niche', 'whatsapp_number', 'enabled', 'status', 'followup_hours', 'followup_message']);
+// Criar robô (lojista): respeita o limite liberado pela DK. O robô extra
+// NÃO é criado pelo lojista — é ativado pelo dono em /api/owner/lojistas/:id/bots.
+app.post('/api/bots', requireAuth, (req, res) => {
+  if (req.user.role === 'dono') return res.status(403).json({ ok: false, error: 'O dono não cria robô no CRM de lojista. Use a Área do dono.' });
+  const { name, purpose, prompt, niche, modules, whatsapp_number, followup_hours, followup_message } = req.body || {};
+  if (!name || !String(name).trim()) return res.status(400).json({ ok: false, error: 'Dê um nome para o bot (ex.: Bot tatuagem).' });
+  const allowed = req.user.bots_allowed || 1;
+  const have = get(`SELECT COUNT(*) n FROM bots WHERE owner_id = ?`, [req.user.id]).n;
+  if (have >= allowed) {
+    return res.status(400).json({ ok: false, error: `Você já tem ${have} de ${allowed} robô(s) liberado(s) pela DK. Para liberar outro robô, fale com a DK — é a DK quem ativa o robô extra pra você.` });
+  }
+  const mods = Array.isArray(modules) ? modules : [];
+  const info = run(`INSERT INTO bots (owner_id, name, purpose, prompt, niche, modules, whatsapp_number, enabled, status, followup_hours, followup_message)
+    VALUES (?, ?, ?, ?, ?, ?, ?, 0, 'parado', ?, ?)`,
+    [req.user.id, String(name).trim(), purpose || null, prompt || null, niche || null,
+     mods.length ? JSON.stringify(mods) : null, whatsapp_number || null,
+     Number(followup_hours || 4), followup_message || 'Oi {nome}! Você falou com a gente e não voltou. Ainda quer o orçamento? Posso te ajudar agora.']);
+  res.json(get('SELECT * FROM bots WHERE id = ?', [info.lastInsertRowid]));
+});
+crud('bots', ['owner_id', 'name', 'purpose', 'prompt', 'niche', 'modules', 'whatsapp_number', 'enabled', 'status', 'followup_hours', 'followup_message']);
 app.post('/api/bots/:id/followup', requireAuth, (req, res) => {
+  const row = get(`SELECT * FROM bots WHERE id = ?`, [req.params.id]);
+  if (!row) return res.status(404).json({ ok: false, error: 'Robô não encontrado.' });
+  if (row.owner_id !== null && row.owner_id !== req.user.id) return res.status(403).json({ ok: false, error: 'Este robô é de outro lojista.' });
   const { followup_hours, followup_message } = req.body;
   run('UPDATE bots SET followup_hours = COALESCE(?, followup_hours), followup_message = COALESCE(?, followup_message) WHERE id = ?',
     [followup_hours, followup_message, req.params.id]);
@@ -466,6 +660,9 @@ app.post('/api/bots/:id/followup', requireAuth, (req, res) => {
 });
 // Controles do bot: Iniciar / Pausar / Parar (exige login).
 app.post('/api/bots/:id/status', requireAuth, (req, res) => {
+  const row = get(`SELECT * FROM bots WHERE id = ?`, [req.params.id]);
+  if (!row) return res.status(404).json({ ok: false, error: 'Robô não encontrado.' });
+  if (row.owner_id !== null && row.owner_id !== req.user.id) return res.status(403).json({ ok: false, error: 'Este robô é de outro lojista.' });
   const { status } = req.body || {};
   if (!['iniciado', 'pausado', 'parado'].includes(status)) return res.status(400).json({ ok: false, error: 'Status inválido. Use iniciado, pausado ou parado.' });
   run(`UPDATE bots SET status = ?, enabled = ? WHERE id = ?`, [status, status === 'iniciado' ? 1 : 0, req.params.id]);
@@ -473,6 +670,9 @@ app.post('/api/bots/:id/status', requireAuth, (req, res) => {
 });
 // Preço/desconto/categoria e estoque do catálogo.
 app.post('/api/catalog-products/:id/pricing', requireAuth, (req, res) => {
+  const row = get(`SELECT * FROM catalog_products WHERE id = ?`, [req.params.id]);
+  if (!row) return res.status(404).json({ ok: false, error: 'Produto não encontrado.' });
+  if (row.owner_id !== null && row.owner_id !== req.user.id) return res.status(403).json({ ok: false, error: 'Este produto é de outro lojista.' });
   const { price, discount_percent, category } = req.body || {};
   const d = discount_percent === undefined ? undefined : Math.min(100, Math.max(0, Number(discount_percent)));
   run(`UPDATE catalog_products SET price = COALESCE(?, price), discount_percent = COALESCE(?, discount_percent), category = COALESCE(?, category) WHERE id = ?`,
@@ -480,6 +680,9 @@ app.post('/api/catalog-products/:id/pricing', requireAuth, (req, res) => {
   res.json(get('SELECT * FROM catalog_products WHERE id = ?', [req.params.id]));
 });
 app.post('/api/catalog-products/:id/stock', requireAuth, (req, res) => {
+  const row = get(`SELECT * FROM catalog_products WHERE id = ?`, [req.params.id]);
+  if (!row) return res.status(404).json({ ok: false, error: 'Produto não encontrado.' });
+  if (row.owner_id !== null && row.owner_id !== req.user.id) return res.status(403).json({ ok: false, error: 'Este produto é de outro lojista.' });
   run(`UPDATE catalog_products SET stock_qty = ? WHERE id = ?`, [Number(req.body.stock_qty || 0), req.params.id]);
   res.json(get('SELECT * FROM catalog_products WHERE id = ?', [req.params.id]));
 });
@@ -488,6 +691,7 @@ app.post('/api/catalog-products/:id/stock', requireAuth, (req, res) => {
 app.post('/api/followups/:id/send', requireAuth, async (req, res) => {
   const f = get('SELECT * FROM followups WHERE id = ?', [req.params.id]);
   if (!f) return res.status(404).json({ ok: false, error: 'follow-up não encontrado' });
+  if (f.owner_id !== null && f.owner_id !== req.user.id) return res.status(403).json({ ok: false, error: 'Este follow-up é de outro lojista.' });
   const bot = f.bot_id ? get('SELECT * FROM bots WHERE id = ?', [f.bot_id]) : null;
   const template = (bot && bot.followup_message) || 'Oi {nome}! Você falou com a gente e não voltou. Ainda quer o orçamento?';
   const message = template.replace('{nome}', f.client_name);
@@ -497,8 +701,9 @@ app.post('/api/followups/:id/send', requireAuth, async (req, res) => {
 });
 app.post('/api/owner-summary', requireAuth, async (req, res) => {
   const cfg = get('SELECT * FROM reminder_config WHERE id = 1') || {};
-  const pendentes = rows("SELECT * FROM pending_replies WHERE status = 'pendente' ORDER BY waited_since");
-  const vencidos = rows("SELECT * FROM followups WHERE status = 'aguardando'");
+  const sc = owned(req.user);
+  const pendentes = rows(`SELECT * FROM pending_replies WHERE status = 'pendente' AND ${sc.where} ORDER BY waited_since`, sc.params);
+  const vencidos = rows(`SELECT * FROM followups WHERE status = 'aguardando' AND ${sc.where}`, sc.params);
   const message = pendentes.length
     ? `DK — Pendentes / Sem resposta:\n${pendentes.map(p => `• ${p.name}: "${p.message || ''}"`).join('\n')}\nFollow-ups prontos: ${vencidos.length}.`
     : 'DK — ninguém esperando resposta agora.';
@@ -523,14 +728,17 @@ app.post('/api/payment-config', requireAuth, (req, res) => {
 // ---------- financeiro ----------
 crud('financial_entries', ['owner_id', 'kind', 'description', 'value', 'date', 'status', 'origin']);
 app.post('/api/financial-entries/:id/confirm', requireAuth, async (req, res) => {
+  const entry0 = get('SELECT * FROM financial_entries WHERE id = ?', [req.params.id]);
+  if (!entry0) return res.status(404).json({ ok: false, error: 'Lançamento não encontrado.' });
+  if (entry0.owner_id !== null && entry0.owner_id !== req.user.id) return res.status(403).json({ ok: false, error: 'Este lançamento é de outro lojista.' });
   run(`UPDATE financial_entries SET status = 'confirmado' WHERE id = ?`, [req.params.id]);
   const entry = get('SELECT * FROM financial_entries WHERE id = ?', [req.params.id]);
   if (entry && entry.origin === 'ia' && entry.kind === 'entrada') {
     try {
       const config = get('SELECT * FROM meta_ads_config WHERE id = 1');
       const event = { client_name: entry.description || 'Cliente', whatsapp_hash: null, event_name: 'venda_fechada', event_label: META_ADS_LABELS.venda_fechada, value: Number(entry.value || 0), ad_name: null, source: 'anuncio' };
-      const info = run(`INSERT INTO meta_ads_events (client_name, whatsapp_hash, event_name, event_label, value, source, status, sent_at) VALUES (?, ?, ?, ?, ?, ?, 'simulado', datetime('now'))`,
-        [event.client_name, event.whatsapp_hash, event.event_name, event.event_label, event.value, event.source]);
+      const info = run(`INSERT INTO meta_ads_events (owner_id, client_name, whatsapp_hash, event_name, event_label, value, source, status, sent_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'simulado', datetime('now'))`,
+        [req.user.id, event.client_name, event.whatsapp_hash, event.event_name, event.event_label, event.value, event.source]);
       const sent = await metaAds.sendEvent({ config, event });
       if (sent.ok) run(`UPDATE meta_ads_events SET status = 'enviado' WHERE id = ?`, [info.lastInsertRowid]);
     } catch (e) { console.error('Meta Ads (confirmar venda):', e.message); }
@@ -538,10 +746,12 @@ app.post('/api/financial-entries/:id/confirm', requireAuth, async (req, res) => 
   res.json(entry);
 });
 app.get('/api/financial-summary', requireAuth, (req, res) => {
-  const sum = (kind, period) => get(`SELECT COALESCE(SUM(value), 0) total FROM financial_entries WHERE kind = ? AND status = 'confirmado' AND ${period}`, [kind]).total;
+  if (req.user.role === 'dono') return res.json({ today: { entrada: 0, saida: 0 }, month: { entrada: 0, saida: 0, lucro: 0 }, aiSold: 0 });
+  const sc = owned(req.user);
+  const sum = (kind, period) => get(`SELECT COALESCE(SUM(value), 0) total FROM financial_entries WHERE kind = ? AND status = 'confirmado' AND ${period} AND ${sc.where}`, [kind, ...sc.params]).total;
   const today = "date = date('now')";
   const month = "strftime('%Y-%m', date) = strftime('%Y-%m', 'now')";
-  const aiSold = get(`SELECT COALESCE(SUM(value), 0) total FROM financial_entries WHERE origin = 'ia' AND status = 'confirmado'`).total;
+  const aiSold = get(`SELECT COALESCE(SUM(value), 0) total FROM financial_entries WHERE origin = 'ia' AND status = 'confirmado' AND ${sc.where}`, sc.params).total;
   const monthIn = sum('entrada', month), monthOut = sum('saida', month);
   res.json({
     today: { entrada: sum('entrada', today), saida: sum('saida', today) },
@@ -553,31 +763,46 @@ app.get('/api/financial-summary', requireAuth, (req, res) => {
 // ---------- fichas ----------
 // Nome completo UMA vez. Sem assinatura do responsável, menor NÃO é atendido.
 app.post('/api/anamnesis', requireAuth, (req, res) => {
-  const { owner_id, client_id, full_name, data, id_photo_url, signature_data, biometric_confirmed, biometric_method } = req.body;
+  if (req.user.role === 'dono') return res.status(403).json({ ok: false, error: 'O dono não cadastra ficha de lojista. Use a Área do dono.' });
+  const { client_id, full_name, data, id_photo_url, signature_data, biometric_confirmed, biometric_method } = req.body;
   if (!full_name) return res.status(400).json({ ok: false, error: 'Nome completo é obrigatório (uma vez só).' });
   const info = run(`INSERT INTO anamnesis (owner_id, client_id, full_name, data_json, id_photo_url, signature_data, biometric_confirmed, biometric_method)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-    [owner_id, client_id, full_name, JSON.stringify(data || {}), id_photo_url || null, signature_data || null, biometric_confirmed ? 1 : 0, biometric_method || null]);
+    [req.user.id, client_id, full_name, JSON.stringify(data || {}), id_photo_url || null, signature_data || null, biometric_confirmed ? 1 : 0, biometric_method || null]);
   res.json(get('SELECT * FROM anamnesis WHERE id = ?', [info.lastInsertRowid]));
 });
 app.post('/api/minor-forms', requireAuth, (req, res) => {
-  const { owner_id, minor_name, guardian_name, data, id_photo_url, signature_data, biometric_confirmed, biometric_method } = req.body;
+  if (req.user.role === 'dono') return res.status(403).json({ ok: false, error: 'O dono não cadastra ficha de lojista. Use a Área do dono.' });
+  const { minor_name, guardian_name, data, id_photo_url, signature_data, biometric_confirmed, biometric_method } = req.body;
   if (!minor_name || !guardian_name) return res.status(400).json({ ok: false, error: 'Nome do menor e do responsável são obrigatórios.' });
   const authorized = signature_data ? 1 : 0; // sem assinatura do responsável: NÃO ATENDER
   const info = run(`INSERT INTO minor_forms (owner_id, minor_name, guardian_name, data_json, id_photo_url, signature_data, biometric_confirmed, biometric_method, authorized)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    [owner_id, minor_name, guardian_name, JSON.stringify(data || {}), id_photo_url || null, signature_data || null, biometric_confirmed ? 1 : 0, biometric_method || null, authorized]);
+    [req.user.id, minor_name, guardian_name, JSON.stringify(data || {}), id_photo_url || null, signature_data || null, biometric_confirmed ? 1 : 0, biometric_method || null, authorized]);
   res.json(get('SELECT * FROM minor_forms WHERE id = ?', [info.lastInsertRowid]));
 });
 app.put('/api/anamnesis/:id/status', requireAuth, (req, res) => {
+  const row = get(`SELECT * FROM anamnesis WHERE id = ?`, [req.params.id]);
+  if (!row) return res.status(404).json({ ok: false, error: 'Ficha não encontrada.' });
+  if (row.owner_id !== null && row.owner_id !== req.user.id) return res.status(403).json({ ok: false, error: 'Esta ficha é de outro lojista.' });
   run(`UPDATE anamnesis SET status = ? WHERE id = ?`, [req.body.status, req.params.id]);
   res.json(get('SELECT * FROM anamnesis WHERE id = ?', [req.params.id]));
 });
-app.delete('/api/anamnesis/:id', requireAuth, (req, res) => { run(`DELETE FROM anamnesis WHERE id = ?`, [req.params.id]); res.json({ ok: true }); });
-app.delete('/api/minor-forms/:id', requireAuth, (req, res) => { run(`DELETE FROM minor_forms WHERE id = ?`, [req.params.id]); res.json({ ok: true }); });
+app.delete('/api/anamnesis/:id', requireAuth, (req, res) => {
+  const row = get(`SELECT * FROM anamnesis WHERE id = ?`, [req.params.id]);
+  if (!row) return res.status(404).json({ ok: false, error: 'Ficha não encontrada.' });
+  if (row.owner_id !== null && row.owner_id !== req.user.id) return res.status(403).json({ ok: false, error: 'Esta ficha é de outro lojista.' });
+  run(`DELETE FROM anamnesis WHERE id = ?`, [req.params.id]); res.json({ ok: true });
+});
+app.delete('/api/minor-forms/:id', requireAuth, (req, res) => {
+  const row = get(`SELECT * FROM minor_forms WHERE id = ?`, [req.params.id]);
+  if (!row) return res.status(404).json({ ok: false, error: 'Ficha não encontrada.' });
+  if (row.owner_id !== null && row.owner_id !== req.user.id) return res.status(403).json({ ok: false, error: 'Esta ficha é de outro lojista.' });
+  run(`DELETE FROM minor_forms WHERE id = ?`, [req.params.id]); res.json({ ok: true });
+});
 
 // ---------- Meta Ads ----------
-app.get('/api/meta-ads', requireAuth, (req, res) => res.json(metaAdsOverview()));
+app.get('/api/meta-ads', requireAuth, (req, res) => res.json(metaAdsOverview(req.user.role === 'dono' ? null : req.user)));
 app.post('/api/meta-ads/config', requireAuth, (req, res) => {
   const { business_account, pixel_id, access_token } = req.body;
   const current = get('SELECT * FROM meta_ads_config WHERE id = 1');
@@ -587,11 +812,11 @@ app.post('/api/meta-ads/config', requireAuth, (req, res) => {
     access_token = COALESCE(?, access_token), token_set = ?, connected = ?, updated_at = datetime('now') WHERE id = 1`,
     [business_account, pixel_id, access_token || null, tokenSet,
      (business_account || current?.business_account) && (pixel_id || current?.pixel_id) ? 1 : 0]);
-  res.json(metaAdsOverview());
+  res.json(metaAdsOverview(req.user.role === 'dono' ? null : req.user));
 });
 app.post('/api/meta-ads/disconnect', requireAuth, (req, res) => {
   run(`UPDATE meta_ads_config SET connected = 0, updated_at = datetime('now') WHERE id = 1`);
-  res.json(metaAdsOverview());
+  res.json(metaAdsOverview(req.user.role === 'dono' ? null : req.user));
 });
 const META_ADS_LABELS = { conversa_iniciada: 'Conversa iniciada', orcamento_pedido: 'Orçamento pedido', venda_fechada: 'Venda fechada (Purchase)' };
 app.post('/api/meta-ads/events', requireAuth, async (req, res) => {
@@ -600,15 +825,15 @@ app.post('/api/meta-ads/events', requireAuth, async (req, res) => {
   if (!metaAds.ALLOWED_EVENTS.includes(event_name)) return res.status(400).json({ ok: false, error: 'Evento inválido. Use: conversa_iniciada, orcamento_pedido ou venda_fechada.' });
   const config = get('SELECT * FROM meta_ads_config WHERE id = 1');
   const event = { client_name, whatsapp_hash: metaAds.hashClient(whatsapp), event_name, event_label: META_ADS_LABELS[event_name], value: event_name === 'venda_fechada' ? Number(value || 0) : 0, ad_name: ad_name || null, source: source || 'anuncio' };
-  const info = run(`INSERT INTO meta_ads_events (client_name, whatsapp_hash, event_name, event_label, value, ad_name, source, status, sent_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'simulado', datetime('now'))`,
-    [event.client_name, event.whatsapp_hash, event.event_name, event.event_label, event.value, event.ad_name, event.source]);
+  const info = run(`INSERT INTO meta_ads_events (owner_id, client_name, whatsapp_hash, event_name, event_label, value, ad_name, source, status, sent_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'simulado', datetime('now'))`,
+    [req.user.role === 'dono' ? null : req.user.id, event.client_name, event.whatsapp_hash, event.event_name, event.event_label, event.value, event.ad_name, event.source]);
   const sent = await metaAds.sendEvent({ config, event });
   if (sent.ok) run(`UPDATE meta_ads_events SET status = 'enviado' WHERE id = ?`, [info.lastInsertRowid]);
   res.json({ ok: true, event: get('SELECT id, client_name, event_name, event_label, value, ad_name, source, status FROM meta_ads_events WHERE id = ?', [info.lastInsertRowid]), sent });
 });
 
 // ---------- Disparo em massa / Campanhas ----------
-app.get('/api/broadcasts', requireAuth, (req, res) => res.json(broadcastOverview()));
+app.get('/api/broadcasts', requireAuth, (req, res) => res.json(broadcastOverview(req.user.role === 'dono' ? null : req.user)));
 async function deliverCampaign(campaign) {
   const recipients = rows('SELECT * FROM broadcast_recipients WHERE campaign_id = ? ORDER BY id', [campaign.id]);
   const withMessage = recipients.map(r => ({ id: r.id, name: r.client_name, whatsapp: r.whatsapp, _message: broadcast.renderMessage(campaign.template_type, campaign.message_text, r.client_name) }));
@@ -619,6 +844,7 @@ async function deliverCampaign(campaign) {
   return { campaign: get('SELECT * FROM broadcast_campaigns WHERE id = ?', [campaign.id]), result };
 }
 app.post('/api/broadcasts', requireAuth, async (req, res) => {
+  if (req.user.role === 'dono') return res.status(403).json({ ok: false, error: 'O dono não dispara campanha de lojista. Use a Área do dono.' });
   const { name, template_type, message_text, recipients, action, scheduled_at } = req.body;
   const type = broadcast.TEMPLATE_TYPES[template_type] ? template_type : 'promocao';
   const message = (message_text || '').trim() || broadcast.TEMPLATE_TYPES[type].defaultText;
@@ -627,8 +853,8 @@ app.post('/api/broadcasts', requireAuth, async (req, res) => {
   const mode = action === 'enviar' ? 'enviar' : action === 'agendar' ? 'agendar' : 'rascunho';
   if (mode === 'agendar' && !scheduled_at) return res.status(400).json({ ok: false, error: 'Para agendar, informe data e hora.' });
   const status = mode === 'enviar' ? 'enviada' : mode === 'agendar' ? 'agendada' : 'rascunho';
-  const info = run(`INSERT INTO broadcast_campaigns (name, template_type, message_text, status, scheduled_at, total_recipients, simulated) VALUES (?, ?, ?, ?, ?, ?, 1)`,
-    [name.trim(), type, message, status, mode === 'agendar' ? scheduled_at : null, recipients.length]);
+  const info = run(`INSERT INTO broadcast_campaigns (owner_id, name, template_type, message_text, status, scheduled_at, total_recipients, simulated) VALUES (?, ?, ?, ?, ?, ?, ?, 1)`,
+    [req.user.id, name.trim(), type, message, status, mode === 'agendar' ? scheduled_at : null, recipients.length]);
   const campaignId = info.lastInsertRowid;
   for (const r of recipients) run(`INSERT INTO broadcast_recipients (campaign_id, client_id, client_name, whatsapp, status) VALUES (?, ?, ?, ?, 'pendente')`, [campaignId, r.client_id || null, r.name, r.whatsapp || null]);
   if (mode === 'enviar') {
@@ -640,11 +866,15 @@ app.post('/api/broadcasts', requireAuth, async (req, res) => {
 app.post('/api/broadcasts/:id/send', requireAuth, async (req, res) => {
   const campaign = get('SELECT * FROM broadcast_campaigns WHERE id = ?', [req.params.id]);
   if (!campaign) return res.status(404).json({ ok: false, error: 'Campanha não encontrada.' });
+  if (campaign.owner_id !== null && campaign.owner_id !== req.user.id) return res.status(403).json({ ok: false, error: 'Esta campanha é de outro lojista.' });
   if (campaign.status === 'enviada') return res.status(400).json({ ok: false, error: 'Essa campanha já foi enviada.' });
   const out = await deliverCampaign(campaign);
   res.json({ ok: true, ...out });
 });
 app.delete('/api/broadcasts/:id', requireAuth, (req, res) => {
+  const campaign = get('SELECT * FROM broadcast_campaigns WHERE id = ?', [req.params.id]);
+  if (!campaign) return res.status(404).json({ ok: false, error: 'Campanha não encontrada.' });
+  if (campaign.owner_id !== null && campaign.owner_id !== req.user.id) return res.status(403).json({ ok: false, error: 'Esta campanha é de outro lojista.' });
   run(`DELETE FROM broadcast_recipients WHERE campaign_id = ?`, [req.params.id]);
   run(`DELETE FROM broadcast_campaigns WHERE id = ?`, [req.params.id]);
   res.json({ ok: true });
@@ -656,9 +886,9 @@ app.post('/api/payments/subscribe', async (req, res) => {
   const settings = get('SELECT * FROM settings WHERE id = 1');
   const out = await mp.createSubscription({ email, promoPrice: settings.promo_price, regularPrice: settings.regular_price, promoMonths: settings.promo_months });
   if (out.ok) run(`INSERT INTO subscriptions (lojista_name, whatsapp, plan_price, phase, status) VALUES (?, ?, ?, 'promo', 'teste')`, [email, '', settings.promo_price]);
-  // ATENÇÃO: a assinatura simulada NÃO libera acesso sozinha. Não existe
-  // área do dono neste pacote para liberar acesso de lojista (removida).
-  res.json({ ...out, note: 'Checkout simulado — sem Mercado Pago configurado, nenhuma cobrança real foi feita e nenhum acesso foi liberado automaticamente.' });
+  // ATENÇÃO: a assinatura simulada NÃO libera acesso sozinha. O acesso do
+  // lojista é criado pelo dono na Área do dono, depois da compra confirmada.
+  res.json({ ...out, note: 'Checkout simulado — sem Mercado Pago configurado, nenhuma cobrança real foi feita e nenhum acesso foi liberado automaticamente. O dono libera o acesso na Área do dono depois da compra confirmada.' });
 });
 app.post('/api/payments/pix', requireAuth, async (req, res) => {
   const { value, description, payerEmail } = req.body;
